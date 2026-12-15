@@ -16,43 +16,43 @@ with sync_playwright() as pw:
       window.snapshot={state:'available',current_video_level:4,quality_options:[
         {video_level:4,stream_type:1,name:'极清'},{video_level:3,stream_type:1,name:'超清'},{video_level:1,stream_type:2,name:'均衡'}]};
       window.start=()=>{a._isPlaying=true;a._q('.viewport').classList.add('live','controls-visible');
-        a._qualityCycle={entity:'camera.a',baseline:'old',snapshot:null,pending:null,observed:null};};
-      window.open=()=>a._toggleQuality();
-      window.close=()=>a._closeQuality();
+        a._qualityCycle={entity:'camera.a',baseline:a._diag?.attributes?.ezviz_app_camera_quality_observed_at_utc??'old',snapshot:null,pending:null,observed:null};};
+      window.openQuality=()=>a._toggleQuality();
+      window.closeQuality=()=>a._closeQuality();
       window.diag=(ts,level)=>{a._diag={state:'streaming',attributes:{
         ezviz_app_camera_quality_state:'available',ezviz_app_camera_current_video_level:level,
         ezviz_app_camera_quality_options:snapshot.quality_options,ezviz_app_camera_quality_observed_at_utc:ts}};
         a._updateQuality();};
       start();
     }""")
-    page.evaluate("diag('old',4);void open();close();void open()")
-    assert page.evaluate("calls.length===1&&pending.length===1&&a._qualityOpen")
-    page.evaluate("close();pending.shift().resolve({status:'read',snapshot})")
+    page.evaluate("diag('old',4);void openQuality();closeQuality();void openQuality()")
+    page.wait_for_function("calls.length===1&&pending.length===1&&a._qualityOpen")
+    page.evaluate("closeQuality();pending.shift().resolve({status:'read',snapshot})")
     page.wait_for_function("a._qualityCycle.snapshot!==null&&a._qualityCycle.pending===null")
-    page.evaluate("void open()")
+    page.evaluate("void openQuality()")
     assert page.evaluate("calls.length===1&&a._q('#quality-menu').querySelectorAll('button').length===3")
-    page.evaluate("close();a._stop();start();void open()")
-    assert page.evaluate("calls.length===2")
+    page.evaluate("closeQuality();a._stop();start();void openQuality()")
+    page.wait_for_function("calls.length===2")
     page.evaluate("pending.shift().reject(Error('network'))")
     page.wait_for_function("a._q('#quality-menu').textContent==='获取失败'")
-    page.evaluate("close();void open()")
-    assert page.evaluate("calls.length===3")
+    page.evaluate("closeQuality();void openQuality()")
+    page.wait_for_function("calls.length===3")
     # A delayed result from a stopped cycle never contaminates the next.
     page.evaluate("a._stop();start();pending.shift().resolve({status:'read',snapshot})")
     page.wait_for_timeout(100)
     assert page.evaluate("a._qualityCycle.snapshot===null")
-    page.evaluate("diag('new',3);void open()")
+    page.evaluate("diag('new',3);void openQuality()")
     assert page.evaluate("calls.length===3&&a._q('#quality-menu').querySelector('[aria-checked=true]').textContent==='超清'")
-    page.evaluate("close();void open()")
+    page.evaluate("closeQuality();void openQuality()")
     assert page.evaluate("calls.length===3")
-    page.evaluate("close();const c=a._qualityCycle;a._stop('quality_restart');window.retained=a._qualityCycle===c")
+    page.evaluate("closeQuality();const c=a._qualityCycle;a._stop('quality_restart');window.retained=a._qualityCycle===c")
     assert page.evaluate("retained")
-    page.evaluate("a._stop();start();void open()")
-    assert page.evaluate("calls.length===4")
+    page.evaluate("a._stop();start();void openQuality()")
+    page.wait_for_function("calls.length===4")
     page.evaluate("pending.shift().resolve({status:'read',snapshot:{state:'not_reported',quality_options:[]}})")
     page.wait_for_function("a._q('#quality-menu').textContent==='暂无可用画质'")
-    page.evaluate("close();void open()")
-    assert page.evaluate("calls.length===5")
+    page.evaluate("closeQuality();void openQuality()")
+    page.wait_for_function("calls.length===5")
     page.evaluate("pending.shift().resolve({status:'read',snapshot})")
     page.wait_for_function("a._qualityCycle.snapshot!==null")
     browser.close()

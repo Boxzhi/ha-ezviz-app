@@ -671,7 +671,10 @@ class EzvizCameraCard extends HTMLElement {
       if(this._qualityRevision!==null&&revision>this._qualityRevision&&this._isPlaying&&!this._qualityBusy){
         // Other clients may have changed quality. Retain the known options but
         // remove the stale selection until new source diagnostics arrive.
-        if(this._qualityCycle?.snapshot)this._qualityCycle.snapshot={...this._qualityCycle.snapshot,current_video_level:null};
+        if(this._qualityCycle?.snapshot){
+          this._qualityCycle.snapshot={...this._qualityCycle.snapshot,current_video_level:null};
+          this._qualityCycle.observed=this._diag?.attributes?.ezviz_app_camera_quality_observed_at_utc??this._qualityCycle.observed;
+        }
         this._qualityRevision=revision;this._restartQuality();
       }else if(!this._qualityBusy&&(!this._isPlaying||this._qualityRevision===null))this._qualityRevision=revision;
     }
@@ -1100,10 +1103,12 @@ class EzvizCameraCard extends HTMLElement {
     // A response can populate the cycle even while the menu is closed.
     if(!cycle.pending){
       const observed=cycle.observed;
+      // Defer cleanup to a microtask even if callWS throws synchronously.
       cycle.pending=(async()=>{
+        await Promise.resolve();
         try{
           const result=await bounded(this._hass.callWS({type:'ezviz_app/quality',entity_id:cycle.entity}),12000);
-          if(this._qualityCycle===cycle&&cycle.observed===observed)this._cacheQuality(cycle,result?.snapshot);
+          if(this._qualityCycle===cycle&&cycle.observed===observed&&!cycle.snapshot)this._cacheQuality(cycle,result?.snapshot);
           return result;
         }finally{cycle.pending=null;}
       })();
@@ -1127,7 +1132,9 @@ class EzvizCameraCard extends HTMLElement {
     try{
       const result=await bounded(this._hass.callWS({type:'ezviz_app/quality',entity_id:entity,video_level:level}),45000);
       if(!this._current(gen)||this._config?.entity!==entity||this._qualityCycle!==cycle)return;
-      if(result?.snapshot)this._cacheQuality(cycle,result.snapshot);
+      if(result?.snapshot&&this._cacheQuality(cycle,result.snapshot)){
+        cycle.observed=this._diag?.attributes?.ezviz_app_camera_quality_observed_at_utc??cycle.observed;
+      }
       if(Number.isInteger(result?.revision)&&(oldRevision===null||result.revision>oldRevision)){
         this._qualityRevision=result.revision;this._restartQuality();
       }
