@@ -37,7 +37,7 @@ class WebRTCCamera extends VideoRTC {
 }customElements.define('webrtc-camera',WebRTCCamera);
 '''
 SETUP=r'''() => {
- const mk=(id,serial)=>({entity_id:id,state:'idle',attributes:{ezviz_app_integration_version:'1.4.2',ezviz_app_device_serial:serial,ezviz_app_device_channel:1}});
+ const mk=(id,serial)=>({entity_id:id,state:'idle',attributes:{ezviz_app_integration_version:'1.4.3',ezviz_app_device_serial:serial,ezviz_app_device_channel:1}});
  window.calls=[];window.deferred={};window.policy={};
  window.h={states:{'camera.a':mk('camera.a','TEST0001'),'camera.b':mk('camera.b','TEST0002'),'camera.c':mk('camera.c','TEST0003'),'camera.d':mk('camera.d','TEST0004'),'sensor.a':mk('sensor.a','TEST0001')},user:{is_admin:true},hassUrl:p=>'https://example.invalid'+p,callWS(m){calls.push({...m});if(m.type==='auth/sign_path')return Promise.resolve({path:m.path+'&authSig=mock'});if(m.type==='ezviz_app/prepare_playback'){let id=m.entity_id.split('.')[1];if(policy[id]==='defer')return new Promise(r=>deferred[id]=r);if(policy[id]?.includes(m.mode))return Promise.reject(Error('not_ready'));return Promise.resolve({stream:'ezviz_app_'+({a:'aaaa',b:'bbbb',c:'cccc',d:'dddd'}[id])+(m.refresh_audio?'_654321':'_123456')+(m.mode==='webrtc'?'_rtc':'')});}return Promise.resolve({});}};
  window.add=(serial)=>{const el=document.createElement('ezviz-camera-card');el.style.width='420px';el.setConfig({device_serial:serial,muted:true});document.body.append(el);el.hass=h;el._capabilities=()=>({rtc:true,mse:true,hevcRTC:true,hevcMSE:true});return el;};
@@ -110,6 +110,15 @@ with sync_playwright() as pw:
     }""")
     page.wait_for_function("a._q('#quality-menu').querySelectorAll('button').length===4")
     assert page.evaluate("centered()&&a._q('#quality-menu').querySelector('[aria-checked=true]').textContent==='极清'")
+    assert page.evaluate("""() => {
+      const label=a._q('#quality-label'),menu=a._q('#quality-menu'),selected=menu.querySelector('[aria-checked=true]');
+      return getComputedStyle(label).borderTopWidth==='1px'&&getComputedStyle(label).borderRadius==='4px'&&
+        getComputedStyle(menu).backgroundColor==='rgba(23, 29, 35, 0.7)'&&
+        [...menu.querySelectorAll('button')].every(b=>getComputedStyle(b).backgroundColor==='rgba(0, 0, 0, 0)')&&
+        getComputedStyle(selected).color==='rgb(131, 197, 255)';
+    }""")
+    page.evaluate("a._q('#quality').click();a._q('#quality').click()")
+    assert page.evaluate("qualityCalls.length===1&&a._q('#quality-menu').querySelectorAll('button').length===4")
     for width in [320,600,420]:
         page.evaluate("w=>a.style.width=w+'px'",width)
         page.wait_for_function("centered()&&a._q('#quality-menu').getBoundingClientRect().top>=a._q('.viewport').getBoundingClientRect().top-.5")
@@ -121,6 +130,9 @@ with sync_playwright() as pw:
     page.evaluate("a._q('#quality-menu').querySelector('[data-level=\"3\"]').click()")
     page.wait_for_function("!a._qualityBusy&&a._ready&&a._qualityRevision===1",timeout=12000)
     assert page.evaluate("a._activePlayer==='webrtc'&&a._media.muted&&b._ready&&b._qualityRevision===0&&a._q('#quality').textContent==='超清'")
+    page.evaluate("a._showControls(false);a._q('#quality').click()")
+    assert page.evaluate("qualityCalls.length===3&&a._q('#quality-menu').querySelector('[aria-checked=true]').textContent==='超清'&&centered()")
+    page.evaluate("a._q('#quality').click()")
     # Account-independent camera B remains playing. Reset log for legacy assertion.
     page.evaluate("closedStreams.length=0;h.states['sensor.a'].attributes.ezviz_app_camera_quality_options=[];a.hass=h")
     assert page.evaluate("a._q('#quality').textContent==='画质'&&!a._q('#quality').hidden")
@@ -133,7 +145,7 @@ with sync_playwright() as pw:
     page.evaluate("a._togglePiP();a._media.dispatchEvent(new Event('webkitbeginfullscreen'))")
     assert page.evaluate("a._isFullscreen()")
     page.evaluate("a._media.dispatchEvent(new Event('webkitendfullscreen'));a._stop()")
-    assert page.evaluate("!a._view&&b._ready&&a._mediaListeners.length===0&&closedStreams.length===1")
+    assert page.evaluate("!a._view&&b._ready&&a._mediaListeners.length===0&&closedStreams.length===1&&a._qualityCycle===null")
     assert page.evaluate("!a._q('.identity').hidden&&a._q('.message').hidden&&!a._q('.main-button').hidden&&a._q('.spinner').hidden")
     page.evaluate("policy.a=['webrtc'];a._begin()")
     page.wait_for_function("a._ready&&a._activePlayer==='mse'",timeout=10000)

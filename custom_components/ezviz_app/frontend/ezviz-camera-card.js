@@ -1,4 +1,4 @@
-/* EZVIZ Camera v1.4.2. Independent production player; no test UI. */
+/* EZVIZ Camera v1.4.3. Independent production player; no test UI. */
 function bounded(promise,ms){let timer;return Promise.race([Promise.resolve(promise),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),ms);})]).finally(()=>clearTimeout(timer));}
 function createTransport(){
   if(!customElements.get('ezviz-camera-transport')){
@@ -30,7 +30,7 @@ function createTransport(){
   }
   return document.createElement('ezviz-camera-transport');
 }
-const VERSION = "1.4.2";
+const VERSION = "1.4.3";
 const ICON_PLAY = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M12.1 6.7 C10.2 5.6 9.3 6.9 9.3 9.2 L9.3 22.8 C9.3 25.1 10.2 26.4 12.1 25.3 L25.1 18 C27.7 16.5 27.7 15.5 25.1 14 Z"/></svg>';
 const HTML = `
     <style>
@@ -147,15 +147,18 @@ const HTML = `
      #ptz svg{width:24px;height:24px;stroke-width:1.65}
     .control[hidden]{display:none!important}
     #quality{flex:0 0 auto;width:auto;min-width:36px;padding:0 5px;font-size:13px;font-weight:500;white-space:nowrap;cursor:pointer;user-select:none}
+    #quality:hover,#quality:focus-visible{background:transparent}
+    #quality-label{display:inline-block;border:1px solid rgba(255,255,255,.86);border-radius:4px;padding:3px 6px;line-height:1.2;pointer-events:none}
     #quality-anchor{position:relative;flex:none;display:flex;align-items:center}
     #quality-menu{position:absolute;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%);
       min-width:80px;width:max-content;max-width:140px;padding:4px;box-sizing:border-box;
-      border-radius:10px;background:rgba(23,29,35,.94);color:white;box-shadow:0 2px 12px #0004;
+      border-radius:10px;background:rgba(23,29,35,.70);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);color:white;box-shadow:0 2px 12px #0004;
       display:flex;flex-direction:column;gap:2px;z-index:2;max-height:var(--quality-max-height,140px);overflow-y:auto;overscroll-behavior:contain}
      .quality-option{flex-shrink:0;appearance:none;border:0;background:transparent;color:inherit;min-height:32px;
       padding:5px 12px;border-radius:7px;font:inherit;font-size:13px;font-weight:500;cursor:pointer;white-space:nowrap}
-    .quality-option[aria-checked="true"]{color:#83c5ff;background:#ffffff12}
-    .quality-option:hover{background:#ffffff20}
+    .quality-option[aria-checked="true"]{color:#83c5ff;background:transparent}
+    .quality-option:hover,.quality-option:active,.quality-option:focus-visible{background:transparent}
+    .quality-option:focus-visible{outline:1px solid #ffffffa0;outline-offset:-2px}
     .quality-option:disabled{opacity:.55;cursor:default}
     .quality-note{font-size:12px;padding:6px;text-align:center;white-space:nowrap}
     #quality-menu[hidden]{display:none!important}
@@ -195,7 +198,7 @@ const HTML = `
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 9V7a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h7"/><rect x="12" y="12" width="9" height="7" rx="1"/></svg>
       </button>
       <div id="quality-anchor">
-        <button class="control" id="quality" type="button" aria-label="画质" aria-haspopup="menu" aria-expanded="false">画质</button>
+        <button class="control" id="quality" type="button" aria-label="画质" aria-haspopup="menu" aria-expanded="false"><span id="quality-label">画质</span></button>
         <div id="quality-menu" role="menu" aria-label="可用画质" hidden></div>
       </div>
       <button class="control" id="ptz" type="button" aria-label="云台控制" title="云台控制" aria-expanded="false" hidden>
@@ -585,7 +588,7 @@ class EzvizCameraCard extends HTMLElement {
     this._hideTimer = this._toastTimer = this._offTimer = this._detachTimer = null;
     this._presentationTimer = null;
     this._pipRequest=null;this._fullIntent=null;this._fullReturn=null;
-    this._qualityOpen=false;this._qualityBusy=false;this._qualityRequest=0;this._qualityRevision=null;
+    this._qualityOpen=false;this._qualityBusy=false;this._qualityRequest=0;this._qualityRevision=null;this._qualityCycle=null;
     this._pip = false; this._nativeFull = false; this._presentationPending = false;
     this._offscreen = false;
     this._soundMuted = true;
@@ -644,7 +647,7 @@ class EzvizCameraCard extends HTMLElement {
     const changed=JSON.stringify(next)!==JSON.stringify(this._requested);
     if(changed&&(this._isPlaying||this._resumeIntent))this._stop('config_changed');
     this._requested=next;
-    if(changed){this._autoplayStarted=false;this._config=null;this._diag=null;this._bindingError='';this._status='点击播放';this._updateQuality();}
+    if(changed){this._qualityCycle=null;this._autoplayStarted=false;this._config=null;this._diag=null;this._bindingError='';this._status='点击播放';this._updateQuality();}
     if(this._hass)this.hass=this._hass;
     this._updateStatus();
   }
@@ -666,6 +669,9 @@ class EzvizCameraCard extends HTMLElement {
     const revision=hass.states?.[this._config.entity]?.attributes?.ezviz_app_quality_revision;
     if(Number.isInteger(revision)){
       if(this._qualityRevision!==null&&revision>this._qualityRevision&&this._isPlaying&&!this._qualityBusy){
+        // Other clients may have changed quality. Retain the known options but
+        // remove the stale selection until new source diagnostics arrive.
+        if(this._qualityCycle?.snapshot)this._qualityCycle.snapshot={...this._qualityCycle.snapshot,current_video_level:null};
         this._qualityRevision=revision;this._restartQuality();
       }else if(!this._qualityBusy&&(!this._isPlaying||this._qualityRevision===null))this._qualityRevision=revision;
     }
@@ -794,6 +800,7 @@ class EzvizCameraCard extends HTMLElement {
     if(!intent||document.hidden||this._offscreen||!this.isConnected)return;
     this._resumeIntent=null;
     if(intent.route===location.pathname&&intent.entity===this._config?.entity&&!this._isPlaying)this._begin(intent.muted);
+    else this._qualityCycle=null;
   }
   _maybeAutoplay(){if(this.isConnected&&this._config?.autoplay===true&&!this._autoplayStarted&&!document.hidden&&!this._offscreen){this._autoplayStarted=true;this._begin();}}
   _findVideo(host){
@@ -814,6 +821,9 @@ class EzvizCameraCard extends HTMLElement {
     if(!this._config||!this._hass||!this.isConnected)return;
     const a=this._hass.states?.[this._config.entity]?.attributes||{};
     if(a.ezviz_app_integration_version!==VERSION){this._status='前后端版本不一致，请更新集成并刷新页面';this._updateStatus();return;}
+    if(!this._qualityCycle||this._qualityCycle.entity!==this._config.entity){
+      this._qualityCycle={entity:this._config.entity,baseline:this._diag?.attributes?.ezviz_app_camera_quality_observed_at_utc??null,snapshot:null,pending:null,observed:null};
+    }
     this._routeAtStart=location.pathname;this._soundMuted=typeof resumeMuted==='boolean'?resumeMuted:this._config.muted!==false;
     this._leaseId=crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
     this._leaseEntity=this._config.entity;this._leaseActive=false;this._keepaliveAt=0;
@@ -1020,8 +1030,36 @@ class EzvizCameraCard extends HTMLElement {
     const matchesStream=!Number.isInteger(activeStream)||current.some(q=>q.stream_type===activeStream);
     const label=(valid&&matchesStream&&this._qualityLabel(snapshot))||'画质';
     // The bootstrap snapshot belongs to the active source, not a speculative write.
-    if(badge.textContent!==label){badge.textContent=label;badge.setAttribute('aria-label','画质：'+label);}
+    const text=this._q('#quality-label');
+    if(text.textContent!==label){text.textContent=label;badge.setAttribute('aria-label','画质：'+label);}
+    this._captureQuality();
     if(badge.disabled!==this._qualityBusy)badge.disabled=this._qualityBusy;
+  }
+  _qualityOptions(snapshot){
+    if(snapshot?.state!=='available'||!Array.isArray(snapshot.quality_options))return [];
+    const options=snapshot.quality_options;
+    return options.filter(o=>o&&Number.isInteger(o.video_level)&&o.video_level>=0&&o.video_level<=9&&[1,2].includes(o.stream_type)&&
+      options.filter(x=>x?.video_level===o.video_level).length===1);
+  }
+  _cacheQuality(cycle,snapshot){
+    if(!cycle||this._qualityCycle!==cycle||!this._qualityOptions(snapshot).length)return false;
+    cycle.snapshot={...snapshot,quality_options:this._qualityOptions(snapshot).map(q=>({...q}))};
+    return true;
+  }
+  _captureQuality(){
+    const cycle=this._qualityCycle,d=this._diag,a=d?.attributes||{};
+    if(!cycle||!this._isPlaying||cycle.entity!==this._config?.entity||this._qualityBusy||
+       !d||['unknown','unavailable','stream_error','connecting'].includes(d.state))return;
+    const observed=a.ezviz_app_camera_quality_observed_at_utc;
+    // A diagnostic from the previous user playback is not fresh enough.
+    // Only accept a new source observation, not repeated HA state delivery.
+    if(!observed||observed===cycle.baseline||observed===cycle.observed)return;
+    const snapshot={state:a.ezviz_app_camera_quality_state,current_video_level:a.ezviz_app_camera_current_video_level,
+      quality_options:a.ezviz_app_camera_quality_options};
+    if(this._cacheQuality(cycle,snapshot)){
+      cycle.observed=observed;
+      if(this._qualityOpen)this._renderQuality(cycle.snapshot);
+    }
   }
   _closeQuality(){
     this._qualityOpen=false;this._qualityRequest++;
@@ -1036,10 +1074,8 @@ class EzvizCameraCard extends HTMLElement {
   }
   _renderQuality(snapshot){
     const menu=this._q('#quality-menu');menu.replaceChildren();
-    const options=Array.isArray(snapshot?.quality_options)?snapshot.quality_options:[];
     const labels=new Set(['流畅','均衡','标清','高清','超清','极清','3K','4K']);
-    const unique=options.filter(o=>Number.isInteger(o.video_level)&&[1,2].includes(o.stream_type)&&
-      options.filter(x=>x.video_level===o.video_level).length===1).sort((a,b)=>b.video_level-a.video_level);
+    const unique=this._qualityOptions(snapshot).sort((a,b)=>b.video_level-a.video_level);
     if(!unique.length){const n=document.createElement('div');n.className='quality-note';n.textContent='暂无可用画质';menu.append(n);this._sizeQualityMenu();return;}
     for(const q of unique){
       const b=document.createElement('button');b.type='button';b.className='quality-option';
@@ -1053,13 +1089,31 @@ class EzvizCameraCard extends HTMLElement {
     if(this._qualityBusy||!this._q('.viewport').classList.contains('live')||this._pipBlocksControls()||this._ptz.opened)return;
     this._qualityOpen=true;this._q('#quality-menu').hidden=false;this._q('#quality').setAttribute('aria-expanded','true');
     clearTimeout(this._hideTimer);this._sizeQualityMenu();
+    this._captureQuality();
+    const cycle=this._qualityCycle;
+    if(!cycle){this._closeQuality();return;}
+    if(cycle.snapshot){this._renderQuality(cycle.snapshot);return;}
     const menu=this._q('#quality-menu');menu.replaceChildren();
     const note=document.createElement('div');note.className='quality-note';note.textContent='获取中…';menu.append(note);
-    const request=++this._qualityRequest,entity=this._config.entity;
+    const request=++this._qualityRequest;
+    // Closing/reopening a menu does not cancel the single in-flight query.
+    // A response can populate the cycle even while the menu is closed.
+    if(!cycle.pending){
+      const observed=cycle.observed;
+      cycle.pending=(async()=>{
+        try{
+          const result=await bounded(this._hass.callWS({type:'ezviz_app/quality',entity_id:cycle.entity}),12000);
+          if(this._qualityCycle===cycle&&cycle.observed===observed)this._cacheQuality(cycle,result?.snapshot);
+          return result;
+        }finally{cycle.pending=null;}
+      })();
+    }
     try{
-      const result=await bounded(this._hass.callWS({type:'ezviz_app/quality',entity_id:entity}),12000);
-      if(this._qualityOpen&&request===this._qualityRequest&&this._config?.entity===entity)this._renderQuality(result?.snapshot);
-    }catch(_){if(this._qualityOpen&&request===this._qualityRequest)note.textContent='获取失败';}
+      const result=await cycle.pending;
+      if(this._qualityCycle===cycle&&this._qualityOpen&&request===this._qualityRequest)this._renderQuality(cycle.snapshot||result?.snapshot);
+    }catch(_){if(this._qualityCycle===cycle&&this._qualityOpen&&request===this._qualityRequest){
+      if(cycle.snapshot)this._renderQuality(cycle.snapshot);else note.textContent='获取失败';
+    }}
   }
   _restartQuality(){
     if(!this._isPlaying||!this.isConnected)return;
@@ -1068,11 +1122,12 @@ class EzvizCameraCard extends HTMLElement {
   }
   async _chooseQuality(level){
     if(this._qualityBusy||!this._qualityOpen||!this._isPlaying)return;
-    const entity=this._config.entity,gen=this._generation,oldRevision=this._qualityRevision;
+    const entity=this._config.entity,gen=this._generation,oldRevision=this._qualityRevision,cycle=this._qualityCycle;
     this._closeQuality();this._qualityBusy=true;this._updateQuality();this._hideControlsNow();
     try{
       const result=await bounded(this._hass.callWS({type:'ezviz_app/quality',entity_id:entity,video_level:level}),45000);
-      if(!this._current(gen)||this._config?.entity!==entity)return;
+      if(!this._current(gen)||this._config?.entity!==entity||this._qualityCycle!==cycle)return;
+      if(result?.snapshot)this._cacheQuality(cycle,result.snapshot);
       if(Number.isInteger(result?.revision)&&(oldRevision===null||result.revision>oldRevision)){
         this._qualityRevision=result.revision;this._restartQuality();
       }
@@ -1245,6 +1300,7 @@ class EzvizCameraCard extends HTMLElement {
     }catch(_){this._toast('当前环境无法进入全屏');}this._scheduleHide(3000);
   }
   _stop(reason='user'){
+    if(reason!=='quality_restart'&&reason!=='hidden')this._qualityCycle=null;
     this._resumeIntent=null;
     // Close only this card's media and presentation; HA owns shared stream lifetime.
     const v=this._media;const full=this._isFullscreen();this._clearPiPRequest();this._clearFullscreenReturn();this._fullIntent=null;this._unbindMedia();
