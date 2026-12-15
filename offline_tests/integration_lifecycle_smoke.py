@@ -1,0 +1,50 @@
+"""Mock HA platform registration and account lifecycle; no network/cloud."""
+import asyncio, importlib.util, sys, types
+from pathlib import Path
+import lifecycle_smoke as h
+
+def mod(name, **attrs):
+    m=types.ModuleType(name);m.__dict__.update(attrs);sys.modules[name]=m;return m
+
+def decorator(*_):return lambda f:f
+vol=mod('voluptuous',Required=lambda key:key,Optional=lambda key,**kw:key,In=lambda values:values)
+ws=mod('homeassistant.components.websocket_api',websocket_command=decorator,async_response=lambda f:f,async_register_command=lambda hass,f:hass.commands.append(f))
+h.components.websocket_api=ws
+h.ha_http.StaticPathConfig=lambda *args:args
+mod('homeassistant.components.lovelace.const',LOVELACE_DATA='lovelace')
+mod('homeassistant.config_entries',ConfigEntryNotReady=type('ConfigEntryNotReady',(Exception,),{}))
+mod('homeassistant.const',EVENT_HOMEASSISTANT_STOP='stop')
+mod('homeassistant.auth.permissions.const',POLICY_READ='read')
+for name in ('entity_registry','device_registry'):
+    setattr(h.helpers,name,mod('homeassistant.helpers.'+name))
+spec=importlib.util.spec_from_file_location('ezviz_app.integration',h.INTEGRATION/'__init__.py');m=importlib.util.module_from_spec(spec);m.__package__='ezviz_app';spec.loader.exec_module(m)
+class Entries:
+    async def async_forward_entry_setups(self,e,platforms): assert platforms==['camera','sensor']
+    async def async_unload_platforms(self,e,platforms):return True
+class Entry:
+    def __init__(self,key,devices):
+        self.entry_id=key;self.data={'username':key,'token':{'session_id':'MOCK'}};self.options={'devices':[{'serial':s,'channel':1,'name':s,'verify_code':''} for s in devices]}
+    def async_on_unload(self,f):pass
+    def add_update_listener(self,f):return lambda:None
+class Conn:
+    def __init__(self,allowed):self.user=types.SimpleNamespace(id='test',permissions=types.SimpleNamespace(check_entity=lambda e,p:allowed));self.out=None
+    def send_error(self,*a):self.out=('error',a)
+    def send_result(self,*a):self.out=('result',a)
+async def main():
+    hass=types.SimpleNamespace(data={},commands=[],config_entries=Entries())
+    async def static(paths):assert paths[0][0]=='/ezviz_app/static'
+    hass.http=types.SimpleNamespace(register_view=lambda v:None,async_register_static_paths=static)
+    hass.bus=types.SimpleNamespace(async_listen_once=lambda e,f:None)
+    await m.async_setup(hass,{});assert len(hass.commands)==3
+    a=Entry('a',['CAM1111','CAM2222']);b=Entry('b',['CAM3333'])
+    await m.async_setup_entry(hass,a);await m.async_setup_entry(hass,b)
+    sessions=list(hass.data[m.DOMAIN].values());assert len(sessions)==3
+    s1,s2,s3=sessions;assert s1.entry.data['token'] is s2.entry.data['token'] is a.data['token'];assert s1.capability!=s2.capability
+    s1.camera_entity=types.SimpleNamespace(entity_id='camera.a')
+    msg={'id':1,'entity_id':'camera.a','mode':'webrtc','hevc':True,'viewer':'viewer-1111111111111'}
+    conn=Conn(False);await m._prepare_playback(hass,conn,msg);assert conn.out[1][1]=='unauthorized'
+    conn=Conn(True);await m._prepare_playback(hass,conn,{**msg,'entity_id':'camera.foreign'});assert conn.out[1][1]=='not_found'
+    assert await m.async_unload_entry(hass,a);assert s1._closing and s2._closing and not s3._closing and list(hass.data[m.DOMAIN].values())==[s3]
+    assert await m.async_unload_entry(hass,b);await hass.data[m.BRIDGE_KEY].close();assert not hass.data[m.DOMAIN]
+    print('PASS: mock HA setup and WS registration, account-scoped camera sessions, shared auth data, permission denial, unknown entity denial, independent unload')
+if __name__=='__main__':asyncio.run(main())

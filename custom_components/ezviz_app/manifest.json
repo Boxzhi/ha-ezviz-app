@@ -1,0 +1,26 @@
+{
+  "domain": "ezviz_app",
+  "name": "EZVIZ App",
+  "version": "1.3.7",
+  "codeowners": [
+    "@Boxzhi"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "camera",
+    "sensor",
+    "ffmpeg",
+    "http",
+    "frontend"
+  ],
+  "integration_type": "hub",
+  "iot_class": "cloud_push",
+  "requirements": [
+    "pyezvizapi>=1.0.5.0,<3"
+  ],
+  "loggers": [
+    "pyezvizapi"
+  ],
+  "documentation": "https://github.com/Boxzhi/ha-ezviz-app",
+  "issue_tracker": "https://github.com/Boxzhi/ha-ezviz-app/issues"
+}

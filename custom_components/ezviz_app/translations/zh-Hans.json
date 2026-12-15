@@ -1,0 +1,117 @@
+{
+  "title": "EZVIZ App",
+  "config": {
+    "step": {
+      "user": {
+        "title": "萤石中国区 App 账号登录",
+        "description": "使用萤石中国区 App 账号登录，按需进行短信验证。",
+        "data": {
+          "username": "萤石账号或手机号",
+          "password": "登录密码"
+        }
+      },
+      "mfa": {
+        "title": "短信二次验证",
+        "description": "已向绑定手机请求登录验证码。请填写收到的短信验证码；不要填写设备视频验证码。",
+        "data": {
+          "sms_code": "短信验证码"
+        }
+      },
+      "camera": {
+        "title": "摄像头配置",
+        "description": "当前设备：{camera}。视频未加密时验证码可留空。",
+        "data": {
+          "serial": "设备序列号",
+          "channel": "通道",
+          "verify_code": "视频验证码",
+          "add_another": "继续添加摄像头"
+        }
+      },
+      "reauth_confirm": {
+        "title": "重新认证现有萤石 App 账号",
+        "description": "请输入原集成账号的密码。若需要短信验证将自动进入下一步。新会话必须能查询到原摄像机完整的 VTM 资源后才会保存；无需重新填写序列号或视频验证码。",
+        "data": {
+          "password": "登录密码"
+        }
+      },
+      "reauth_mfa": {
+        "title": "重新认证 · 短信验证",
+        "description": "请输入萤石发送的短信登录验证码。验证失败不会覆盖原会话。",
+        "data": {
+          "sms_code": "短信验证码"
+        }
+      },
+      "devices": {
+        "title": "选择摄像头",
+        "data": {
+          "devices": "摄像头",
+          "manual": "手动添加其他设备"
+        }
+      }
+    },
+    "error": {
+      "missing_credentials": "请输入账号与密码",
+      "connection_failed": "连接萤石云失败，请稍后重试",
+      "unexpected_response": "萤石云返回了无法识别的登录响应",
+      "mfa_required": "需要短信验证码",
+      "mfa_send_failed": "短信验证码发送失败，请在稍后重试",
+      "invalid_mfa": "短信验证码不正确或已过期",
+      "invalid_username": "用户名不正确",
+      "invalid_password": "密码不正确",
+      "account_locked": "账号已被锁定，请到萤石 App 处理",
+      "wrong_region": "账号返回了不同区域的服务器地址；当前集成仅支持中国区",
+      "login_rejected": "萤石云拒绝了登录请求，请检查账号状态",
+      "invalid_serial": "设备序列号格式不正确",
+      "account_mismatch": "新登录账号与原配置账号不一致，未修改原会话",
+      "resource_unauthorized": "新会话的资源请求仍被拒绝（401/403），原会话未覆盖",
+      "resource_rate_limited": "萤石资源接口要求限流（429）；请稍后再试",
+      "resource_server_error": "新会话的云端资源接口仍返回服务器错误（5xx）；保留原配置",
+      "resource_unavailable": "无法验证新会话的云端资源，原配置保持不变",
+      "resource_rejected": "云端资源业务状态异常，新会话未保存",
+      "resource_invalid_response": "云端资源返回格式不正确，新会话未保存",
+      "resource_incomplete": "资源接口未返回该摄像头与通道的完整 VTM 信息，原配置保持不变",
+      "select_devices": "至少选择一台摄像头",
+      "duplicate_device": "该设备及通道已添加"
+    },
+    "abort": {
+      "already_configured": "这个设备和通道已添加到集成",
+      "reauth_not_verified": "新会话未通过资源验证，原配置保持不变",
+      "unique_id_mismatch": "设备身份不一致，拒绝更新原配置"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "设备管理",
+        "data": {
+          "action": "操作"
+        }
+      },
+      "add": {
+        "title": "添加摄像头",
+        "data": {
+          "serial": "设备序列号",
+          "channel": "通道",
+          "verify_code": "视频验证码"
+        }
+      },
+      "manage": {
+        "title": "管理摄像头",
+        "data": {
+          "device": "摄像头",
+          "verify_code": "新视频验证码",
+          "clear_verify_code": "清除验证码"
+        }
+      }
+    },
+    "error": {
+      "invalid_serial": "配置不正确",
+      "duplicate_device": "该设备已添加",
+      "last_device": "最后一台摄像头请通过删除集成移除",
+      "choose_one": "不能同时修改和清除验证码"
+    },
+    "abort": {
+      "reauth_started": "请前往设置中的修复继续认证"
+    }
+  }
+}

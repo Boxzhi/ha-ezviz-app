@@ -1,0 +1,11 @@
+# Replace with your own device serials in your local dashboard only.
+type: vertical-stack
+cards:
+  - type: custom:ezviz-camera-card
+    device_serial: YOUR_CAMERA_SERIAL_1
+    autoplay: false
+    muted: true
+  - type: custom:ezviz-camera-card
+    device_serial: YOUR_CAMERA_SERIAL_2
+    autoplay: false
+    muted: true

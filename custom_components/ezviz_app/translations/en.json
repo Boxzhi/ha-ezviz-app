@@ -1,0 +1,111 @@
+{
+  "title": "EZVIZ App",
+  "config": {
+    "step": {
+      "user": {
+        "title": "EZVIZ China app login",
+        "description": "Sign in with your China EZVIZ App account.",
+        "data": {
+          "username": "EZVIZ account or phone number",
+          "password": "Password"
+        }
+      },
+      "mfa": {
+        "title": "SMS verification",
+        "description": "Enter the verification code sent to your account phone.",
+        "data": {
+          "sms_code": "SMS verification code"
+        }
+      },
+      "camera": {
+        "title": "Camera configuration",
+        "description": "Camera: {camera}. Verification code may be blank if encryption is disabled.",
+        "data": {
+          "serial": "Serial number",
+          "channel": "Channel",
+          "verify_code": "Video verification code",
+          "add_another": "Add another camera"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Reauthenticate the existing EZVIZ App account",
+        "description": "Enter the password for the already-configured EZVIZ account. SMS verification will be requested when required. The original entry remains unchanged unless fresh credentials can retrieve the configured camera’s VTM metadata.",
+        "data": {
+          "password": "Password"
+        }
+      },
+      "reauth_mfa": {
+        "title": "Reauthenticate · SMS verification",
+        "description": "Enter the login verification code sent by EZVIZ. A failure will not overwrite the existing session.",
+        "data": {
+          "sms_code": "SMS login code"
+        }
+      },
+      "devices": {
+        "title": "Select cameras",
+        "data": {
+          "devices": "Cameras",
+          "manual": "Manually add another device"
+        }
+      }
+    },
+    "error": {
+      "missing_credentials": "Missing username/password",
+      "connection_failed": "Could not contact EZVIZ",
+      "mfa_send_failed": "Could not send SMS code",
+      "invalid_mfa": "Invalid SMS code",
+      "login_rejected": "Login was rejected",
+      "invalid_serial": "Invalid serial",
+      "account_mismatch": "The authenticated account does not match the original account; session not updated",
+      "resource_unauthorized": "New session resource access was denied (401/403); original session preserved",
+      "resource_rate_limited": "Resource API returned rate limiting (429); try again later",
+      "resource_server_error": "Resource API still reports a server error (5xx); original settings preserved",
+      "resource_unavailable": "Could not validate the new resource session; settings unchanged",
+      "resource_rejected": "Resource API business status was rejected; new session not saved",
+      "resource_invalid_response": "Unrecognized resource response; session not saved",
+      "resource_incomplete": "Resource list lacks this camera/channel VTM metadata; original settings preserved",
+      "select_devices": "Select at least one camera",
+      "duplicate_device": "Camera already configured"
+    },
+    "abort": {
+      "already_configured": "Camera already configured",
+      "reauth_not_verified": "New session was not verified; original settings preserved",
+      "unique_id_mismatch": "Device identity mismatch; entry was not modified"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Device management",
+        "data": {
+          "action": "Action"
+        }
+      },
+      "add": {
+        "title": "Add camera",
+        "data": {
+          "serial": "Serial number",
+          "channel": "Channel",
+          "verify_code": "Video verification code"
+        }
+      },
+      "manage": {
+        "title": "Manage camera",
+        "data": {
+          "device": "Camera",
+          "verify_code": "New code",
+          "clear_verify_code": "Clear code"
+        }
+      }
+    },
+    "error": {
+      "invalid_serial": "Invalid input",
+      "duplicate_device": "Already configured",
+      "last_device": "Remove the integration to remove the last camera",
+      "choose_one": "Choose only one action"
+    },
+    "abort": {
+      "reauth_started": "Continue reauthentication in Repairs"
+    }
+  }
+}
