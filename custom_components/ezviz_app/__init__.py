@@ -161,7 +161,7 @@ async def async_setup_entry(hass, entry):
             merged = dict(device)
             found = discovered.get(str(device.get("serial") or "").upper()) or {}
             for key in ("name", "model", "sw_version", "product_image"):
-                if found.get(key) and not merged.get(key):
+                if found.get(key) and (key != "name" or not merged.get(key)):
                     merged[key] = found[key]
             runtime = camera_runtime_entry(entry, merged)
             if runtime.entry_id in hass.data[DOMAIN]:

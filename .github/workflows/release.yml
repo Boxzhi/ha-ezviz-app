@@ -78,6 +78,23 @@ jobs:
               f.write(f'tag=v{v}\n')
           PY
           node --check custom_components/ezviz_app/frontend/ezviz-camera-card.js
+          python offline_tests/metadata_fields_smoke.py
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib, zipfile
+          p = Path('custom_components/ezviz_app/frontend/assets')
+          expected = {
+              'ezviz-outdoor-bullet.webp': '5e03ace875fc428466a647f52a44f40e4e9113962c67d49235b2a86fa45af46f',
+              'ezviz-outdoor-ptz.webp': 'f558d4323d0c816224db8adae4ec9c5a19cb8b2b90e751ff509708764c242830',
+          }
+          with zipfile.ZipFile('ezviz_app.zip') as z:
+              for name, digest in expected.items():
+                  data = (p / name).read_bytes()
+                  assert data[:4] == b'RIFF' and data[8:12] == b'WEBP'
+                  assert hashlib.sha256(data).hexdigest() == digest
+                  assert z.read('ezviz_app/frontend/assets/' + name) == data
+          print('PASS product thumbnail hashes and release ZIP inclusion')
+          PY
       - name: Commit imported source
         id: source
         shell: bash

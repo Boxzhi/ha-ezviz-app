@@ -1,8 +1,6 @@
-# Optional product images
+# Camera product thumbnails
 
-The original local build contained two user-supplied product photos. Redistribution rights have not been verified, so neither is included in the public source candidate. The existing card can fall back to its built-in generic icon or use an authorized image specified via `product_image`. The original photos may be restored locally at the original paths for personal use. Do not commit them without permission.
+- `ezviz-outdoor-bullet.webp` — bullet-style camera
+- `ezviz-outdoor-ptz.webp` — PTZ-style camera
 
-The image-dependent browser smoke test requires both local files at these paths:
-
-- `ezviz-outdoor-bullet.webp`
-- `ezviz-outdoor-ptz.webp`
+These 120 × 120 WebP thumbnails are resized from the maintainer-supplied images. They are generic family fallbacks, not exact model-specific artwork. The card prefers the API image or an explicitly configured `product_image`. Product imagery remains subject to the respective rights holders' terms.

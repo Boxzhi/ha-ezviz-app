@@ -17,6 +17,4 @@ secrets.yaml
 # Private diagnostics / local backups
 *.zip
 .DS_Store
-# Product photo redistribution rights not yet verified
-/custom_components/ezviz_app/frontend/assets/ezviz-outdoor-bullet.webp
-/custom_components/ezviz_app/frontend/assets/ezviz-outdoor-ptz.webp
+

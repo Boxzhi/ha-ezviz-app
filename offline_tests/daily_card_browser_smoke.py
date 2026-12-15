@@ -37,7 +37,7 @@ class WebRTCCamera extends VideoRTC {
 }customElements.define('webrtc-camera',WebRTCCamera);
 '''
 SETUP=r'''() => {
- const mk=(id,serial)=>({entity_id:id,state:'idle',attributes:{ezviz_app_integration_version:'1.3.7',ezviz_app_device_serial:serial,ezviz_app_device_channel:1}});
+ const mk=(id,serial)=>({entity_id:id,state:'idle',attributes:{ezviz_app_integration_version:'1.3.8',ezviz_app_device_serial:serial,ezviz_app_device_channel:1}});
  window.calls=[];window.deferred={};window.policy={};
  window.h={states:{'camera.a':mk('camera.a','TEST0001'),'camera.b':mk('camera.b','TEST0002'),'camera.c':mk('camera.c','TEST0003'),'camera.d':mk('camera.d','TEST0004'),'sensor.a':mk('sensor.a','TEST0001')},user:{is_admin:true},hassUrl:p=>'https://example.invalid'+p,callWS(m){calls.push({...m});if(m.type==='auth/sign_path')return Promise.resolve({path:m.path+'&authSig=mock'});if(m.type==='ezviz_app/prepare_playback'){let id=m.entity_id.split('.')[1];if(policy[id]==='defer')return new Promise(r=>deferred[id]=r);if(policy[id]?.includes(m.mode))return Promise.reject(Error('not_ready'));return Promise.resolve({stream:'ezviz_app_'+({a:'aaaa',b:'bbbb',c:'cccc',d:'dddd'}[id])+(m.refresh_audio?'_654321':'_123456')+(m.mode==='webrtc'?'_rtc':'')});}return Promise.resolve({});}};
  window.add=(serial)=>{const el=document.createElement('ezviz-camera-card');el.style.width='420px';el.setConfig({device_serial:serial,muted:true});document.body.append(el);el.hass=h;el._capabilities=()=>({rtc:true,mse:true,hevcRTC:true,hevcMSE:true});return el;};
@@ -57,6 +57,7 @@ with sync_playwright() as pw:
     page.add_script_tag(content=Path(native).read_text() if native else MOCK)
     page.add_script_tag(content=(root/'ezviz-camera-card.js').read_text())
     page.evaluate(SETUP)
+    assert page.evaluate("a._defaultProductImage('屋后','CS-H8-V100-1J5WKFL').endsWith('ptz.webp')&&a._defaultProductImage('屋前','CS-H3-EXAMPLE').endsWith('bullet.webp')")
     page.wait_for_function("a._q('.identity-image').naturalWidth>0&&b._q('.identity-image').naturalWidth>0")
     assert page.evaluate("a._identityImage.endsWith('ezviz-outdoor-ptz.webp')&&b._identityImage.endsWith('ezviz-outdoor-bullet.webp')&&getComputedStyle(a._q('.identity-icon')).display==='none'&&getComputedStyle(b._q('.identity-icon')).display==='none'")
     page.evaluate("h.states['camera.a'].attributes.ezviz_app_product_image='https://localhost:8443/cloud-product.webp';a.hass=h")

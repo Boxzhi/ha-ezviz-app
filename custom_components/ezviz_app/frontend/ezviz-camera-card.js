@@ -1,4 +1,4 @@
-/* EZVIZ Camera v1.3.7. Independent production player; no test UI. */
+/* EZVIZ Camera v1.3.8. Independent production player; no test UI. */
 function bounded(promise,ms){let timer;return Promise.race([Promise.resolve(promise),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),ms);})]).finally(()=>clearTimeout(timer));}
 function createTransport(){
   if(!customElements.get('ezviz-camera-transport')){
@@ -30,7 +30,7 @@ function createTransport(){
   }
   return document.createElement('ezviz-camera-transport');
 }
-const VERSION = "1.3.7";
+const VERSION = "1.3.8";
 const ICON_PLAY = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M12.1 6.7 C10.2 5.6 9.3 6.9 9.3 9.2 L9.3 22.8 C9.3 25.1 10.2 26.4 12.1 25.3 L25.1 18 C27.7 16.5 27.7 15.5 25.1 14 Z"/></svg>';
 const HTML = `
     <style>
@@ -302,9 +302,14 @@ class EzvizCameraCard extends HTMLElement {
     }catch(_){return '';}
   }
   _defaultProductImage(name,model){
-    const text=`${name||''} ${model||''}`.toLowerCase();
-    if(text.includes('屋前')||text.includes('云台')||text.includes('球机')||/(ptz|pan|tilt|c6|c7|c8|h8)/i.test(text))return '/ezviz_app/static/assets/ezviz-outdoor-ptz.webp';
-    if(text.includes('屋后')||text.includes('枪机')||text.includes('筒机')||/(bullet|h3|h5)/i.test(text))return '/ezviz_app/static/assets/ezviz-outdoor-bullet.webp';
+    const ptz='/ezviz_app/static/assets/ezviz-outdoor-ptz.webp',bullet='/ezviz_app/static/assets/ezviz-outdoor-bullet.webp';
+    const m=String(model||'').trim();
+    if(/^(?:CS-)?(?:C6|C7|C8|H8)[A-Z0-9-]*/i.test(m)||/\b(ptz|pan|tilt)\b/i.test(m))return ptz;
+    if(/^(?:CS-)?(?:H3|H5)[A-Z0-9-]*/i.test(m)||/\bbullet\b/i.test(m))return bullet;
+    // Legacy labels remain a fallback only when the model cannot classify the camera.
+    const text=String(name||'');
+    if(text.includes('屋前')||text.includes('云台')||text.includes('球机')||/\b(ptz|pan|tilt)\b/i.test(text))return ptz;
+    if(text.includes('屋后')||text.includes('枪机')||text.includes('筒机')||/\bbullet\b/i.test(text))return bullet;
     return '';
   }
   _setIdentityCandidates(list){

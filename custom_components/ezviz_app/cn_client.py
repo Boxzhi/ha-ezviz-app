@@ -600,15 +600,34 @@ def camera_metadata(result):
                 if key is not None or (sid and str(sid).upper() == serial) or (rid and item_rid == rid):
                     records.append(item)
         out = devices.setdefault(serial, {"serial": serial})
+        # CN deviceInfos uses deviceType (hardware model) and version (firmware).
+        # A type code such as BasicVideo or a numeric category is not a model.
+        model_candidates = []
+        for item in records:
+            for key in ("deviceType", "devType", "deviceModel", "model", "modelName"):
+                value = _metadata_text(item.get(key))
+                if not value or value.casefold() == serial.casefold() or value.casefold() in ("unknown", "app account", "basicvideo", "ipc", "camera") or value.isdigit():
+                    continue
+                sku = bool(re.fullmatch(r"(?:CS|DS)-[A-Za-z0-9][A-Za-z0-9._()+ -]{1,100}", value, re.I))
+                if key in ("deviceType", "devType") and not sku:
+                    continue
+                model_candidates.append((int(sku), value.count("-") if sku else 0, value))
+        if out.get("model"):
+            value = out["model"]
+            sku = bool(re.fullmatch(r"(?:CS|DS)-[A-Za-z0-9][A-Za-z0-9._()+ -]{1,100}", value, re.I))
+            model_candidates.insert(0, (int(sku), value.count("-") if sku else 0, value))
+        if model_candidates:
+            out["model"] = max(model_candidates, key=lambda candidate: candidate[:2])[2]
         for field, keys in (("name", ("deviceName", "cameraName", "resourceName", "name")),
-                            ("model", ("deviceModel", "model", "modelName")),
-                            ("sw_version", ("firmwareVersion", "deviceVersion", "swVersion")),
-                            ("product_image", ("productPic", "productPicUrl", "devicePic", "picUrl", "imageUrl", "imgUrl", "productImage", "image", "thumbnail"))):
+                            ("sw_version", ("firmwareVersion", "deviceVersion", "swVersion", "version")),
+                            ("product_image", ("productPic", "productPicUrl", "devicePic", "devicePicUrl", "picUrl", "imageUrl", "imgUrl", "productImage", "productImageUrl", "image", "thumbnail"))):
             if out.get(field):
                 continue
             for item in records:
                 for key in keys:
                     value = _metadata_image(item.get(key)) if field == "product_image" else _metadata_text(item.get(key))
+                    if field == "sw_version" and key == "version" and value and not re.match(r"^v?\d+(?:\.\d+)+\b", value, re.I):
+                        continue
                     if value and (field == "product_image" or (value.casefold() != serial.casefold() and value not in ("App Account", "unknown", "Unknown"))):
                         out[field] = value
                         break
