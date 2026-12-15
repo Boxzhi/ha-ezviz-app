@@ -14,7 +14,7 @@ h.ha_http.StaticPathConfig=lambda *args:args
 mod('homeassistant.components.lovelace.const',LOVELACE_DATA='lovelace')
 mod('homeassistant.config_entries',ConfigEntryNotReady=type('ConfigEntryNotReady',(Exception,),{}))
 mod('homeassistant.const',EVENT_HOMEASSISTANT_STOP='stop')
-mod('homeassistant.auth.permissions.const',POLICY_READ='read')
+mod('homeassistant.auth.permissions.const',POLICY_READ='read',POLICY_CONTROL='control')
 for name in ('entity_registry','device_registry'):
     setattr(h.helpers,name,mod('homeassistant.helpers.'+name))
 spec=importlib.util.spec_from_file_location('ezviz_app.integration',h.INTEGRATION/'__init__.py');m=importlib.util.module_from_spec(spec);m.__package__='ezviz_app';spec.loader.exec_module(m)
@@ -35,7 +35,7 @@ async def main():
     async def static(paths):assert paths[0][0]=='/ezviz_app/static'
     hass.http=types.SimpleNamespace(register_view=lambda v:None,async_register_static_paths=static)
     hass.bus=types.SimpleNamespace(async_listen_once=lambda e,f:None)
-    await m.async_setup(hass,{});assert len(hass.commands)==3
+    await m.async_setup(hass,{});assert len(hass.commands)==4
     a=Entry('a',['CAM1111','CAM2222']);b=Entry('b',['CAM3333'])
     await m.async_setup_entry(hass,a);await m.async_setup_entry(hass,b)
     sessions=list(hass.data[m.DOMAIN].values());assert len(sessions)==3

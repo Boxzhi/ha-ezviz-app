@@ -47,6 +47,7 @@ class EzvizAppCamera(HACamera):
             "ezviz_app_device_model": self.entry.data.get("model"),
             "ezviz_app_product_image": self.entry.data.get("product_image"),
             "ezviz_app_device_channel": int(self.entry.data[CONF_CHANNEL]),
+            "ezviz_app_ptz_directions": list(self.entry.data.get("ptz_directions", [])),
             "ezviz_app_video_stage": self.session.stage,
             "ezviz_app_video_error": self.session.error_code or "none",
             "ezviz_app_cloud_bootstrap_step": self.session.cloud_bootstrap_step,

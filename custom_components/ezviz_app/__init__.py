@@ -12,13 +12,14 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.components.lovelace.const import LOVELACE_DATA
 from homeassistant.config_entries import ConfigEntryNotReady
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
-from homeassistant.auth.permissions.const import POLICY_READ
+from homeassistant.auth.permissions.const import POLICY_READ, POLICY_CONTROL
 from homeassistant.helpers import entity_registry as er, device_registry as dr
 
 from .const import DOMAIN, INTEGRATION_VERSION, NATIVE_PROFILE
 from .stream import CameraSession, EzvizAppLiveView
 from .go2rtc import Go2rtcBridge, BridgeError
 from .cn_client import list_cn_cameras
+from .cn_ptz import PtzController, send_ptz
 
 _LOGGER = logging.getLogger(__name__)
 CARD_URL = f"/{DOMAIN}/static/ezviz-camera-card.js"
@@ -95,12 +96,47 @@ async def _release_playback(hass, connection, msg):
     connection.send_result(msg["id"], {})
 
 
+@websocket_api.websocket_command({
+    vol.Required("type"): "ezviz_app/ptz",
+    vol.Required("entity_id"): str,
+    vol.Required("viewer"): str,
+    vol.Required("direction"): vol.In(("UP", "DOWN", "LEFT", "RIGHT", "STOP")),
+})
+@websocket_api.async_response
+async def _ptz(hass, connection, msg):
+    entity = msg["entity_id"]
+    direction = msg["direction"]
+    if direction != "STOP" and not connection.user.permissions.check_entity(entity, POLICY_CONTROL):
+        connection.send_error(msg["id"], "unauthorized", "Camera control denied")
+        return
+    viewer = msg["viewer"]
+    if not 16 <= len(viewer) <= 96 or not viewer.isascii() or not viewer.replace("-", "").isalnum():
+        connection.send_error(msg["id"], "invalid_format", "Invalid viewer")
+        return
+    session = _session_for_entity(hass, entity)
+    controller = getattr(session, "ptz", None)
+    if controller is None:
+        connection.send_error(msg["id"], "not_supported", "PTZ unavailable")
+        return
+    result = await controller.request((connection.user.id, viewer), direction)
+    if result in ("idle", "moving"):
+        connection.send_result(msg["id"], {"state": result})
+    else:
+        connection.send_error(msg["id"], result, "PTZ " + result)
+
+
+async def _send_camera_ptz(hass, runtime, direction, action):
+    return await hass.async_add_executor_job(send_ptz, runtime.account_entry.data["token"],
+        runtime.data["serial"], int(runtime.data["channel"]), direction, action)
+
+
 async def async_setup(hass, config):
     hass.data.setdefault(DOMAIN, {})
     bridge = hass.data[BRIDGE_KEY] = Go2rtcBridge(hass)
     websocket_api.async_register_command(hass, _prepare_playback)
     websocket_api.async_register_command(hass, _keepalive)
     websocket_api.async_register_command(hass, _release_playback)
+    websocket_api.async_register_command(hass, _ptz)
     hass.http.register_view(EzvizAppLiveView())
     await hass.http.async_register_static_paths([
         StaticPathConfig(f"/{DOMAIN}/static", str(Path(__file__).parent / "frontend"), False)
@@ -110,6 +146,8 @@ async def async_setup(hass, config):
         sessions = list(hass.data[DOMAIN].values())
         hass.data[DOMAIN].clear()
         for session in sessions:
+            if getattr(session, "ptz", None):
+                await session.ptz.close()
             await session.close()
         await bridge.close()
     hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, shutdown)
@@ -163,16 +201,23 @@ async def async_setup_entry(hass, entry):
             for key in ("name", "model", "sw_version", "product_image"):
                 if found.get(key) and (key != "name" or not merged.get(key)):
                     merged[key] = found[key]
+            # Capability is fresh, channel-scoped and never persisted as a guess.
+            merged["ptz_directions"] = found.get("ptz_by_channel", {}).get(str(device["channel"]), [])
             runtime = camera_runtime_entry(entry, merged)
             if runtime.entry_id in hass.data[DOMAIN]:
                 raise ConfigEntryNotReady("Duplicate camera identity")
             session = CameraSession(hass, runtime)
+            allowed = merged["ptz_directions"]
+            session.ptz = PtzController(allowed, lambda direction, action, rt=runtime:
+                _send_camera_ptz(hass, rt, direction, action)) if allowed else None
             hass.data[DOMAIN][runtime.entry_id] = session
             created.append(session)
         await hass.config_entries.async_forward_entry_setups(entry, ["camera", "sensor"])
     except BaseException:
         for session in created:
             hass.data[DOMAIN].pop(session.entry.entry_id, None)
+            if getattr(session, "ptz", None):
+                await session.ptz.close()
             await session.close()
         raise
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
@@ -205,6 +250,8 @@ async def async_unload_entry(hass, entry):
     for session in _sessions(hass, entry):
         owner = session.entry.entry_id
         hass.data[DOMAIN].pop(owner, None)
+        if getattr(session, "ptz", None):
+            await session.ptz.close()
         await session.close()
         await hass.data[BRIDGE_KEY].revoke(owner)
     return True

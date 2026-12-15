@@ -495,7 +495,7 @@ def normalize_resources(payload: dict) -> dict:
     return out
 
 
-def make_cn_client(token: dict):
+def make_cn_client(token: dict, *, timeout: float = 15):
     """Build a per-playback app client with CN path adaptation only."""
     from pyezvizapi.client import EzvizClient
 
@@ -526,7 +526,7 @@ def make_cn_client(token: dict):
             return output
 
     # Only token-based construction; does not keep the user password in memory.
-    kwargs = {"token": dict(token), "timeout": 15}
+    kwargs = {"token": dict(token), "timeout": timeout}
     # Newer pyezvizapi validates installation identity at construction. Use
     # the same saved feature code as the CN login, never generate a new one
     # for a saved session. Older releases may lack the keyword.
@@ -642,6 +642,11 @@ def list_cn_cameras(token: dict) -> list[dict]:
     """Read existing resource interface; do not wake cameras or modify settings."""
     client = make_cn_client(token)
     try:
-        return camera_metadata(client._api_get_pagelist(page_filter="VTM", limit=50))
+        from .cn_ptz import ptz_by_channel
+        payload = client._api_get_pagelist(page_filter="VTM", limit=50)
+        rows = camera_metadata(payload)
+        for row in rows:
+            row["ptz_by_channel"] = ptz_by_channel(payload, row["serial"])
+        return rows
     finally:
         client.close_session()
