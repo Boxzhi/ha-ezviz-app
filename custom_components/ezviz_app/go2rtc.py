@@ -184,7 +184,7 @@ class Go2rtcBridge:
         if mode not in ("webrtc", "mse", "hls") or type(hevc) is not bool or type(refresh_audio) is not bool or (refresh_audio and mode != "webrtc"):
             raise BridgeError("invalid_mode")
         async with self._lock:
-            if session._closing or self.hass.data.get(DOMAIN, {}).get(session.entry.entry_id) is not session:
+            if session._closing or getattr(session, "quality_switching", False) or self.hass.data.get(DOMAIN, {}).get(session.entry.entry_id) is not session:
                 raise BridgeError("camera_unavailable")
             key = self._key(session, viewer)
             now = time.monotonic()
@@ -202,6 +202,11 @@ class Go2rtcBridge:
                 # Never overwrite a shared producer or terminate other viewers.
                 # At most two pairs (normal/recovery) per video profile per boot.
                 identity = owner + session.capability + (":audio-recovery" if refresh_audio else "")
+                # Bounded alternating slots: separate the immediately previous
+                # go2rtc consumer buffers without leaking an alias per switch.
+                revision = getattr(session, "quality_revision", 0)
+                if revision % 2:
+                    identity += ":quality-slot-1"
                 digest = hashlib.sha256(identity.encode()).hexdigest()[:16]
                 # Browser receives only the alias, never the capability or bridge URL.
                 compatible = not hevc and session.media_codec != "h264"
@@ -217,13 +222,25 @@ class Go2rtcBridge:
                     await self._register(streams, alias, f"ffmpeg:{name}#video=copy#audio=opus#timeout=35", owner)
                     name = alias
                 self._leases[key] = time.monotonic() + LEASE_SECONDS
-                return {"stream": name, "mode": mode, "compatible": compatible}
+                return {"stream": name, "mode": mode, "compatible": compatible, "quality_revision": revision}
             except BridgeError:
                 raise
             except asyncio.CancelledError:
                 raise
             except Exception:
                 raise BridgeError("go2rtc_unavailable") from None
+
+    async def reset_quality(self, session):
+        """Invalidate only this camera's leases; preserve bounded alias ownership."""
+        owner = session.entry.entry_id
+        async with self._lock:
+            self._leases = {k:v for k,v in self._leases.items() if k[0] != owner}
+            tasks = [t for t in self._media_tasks.get(owner, ()) if not t.done()]
+            for task in tasks:
+                task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        await session.reset_quality_source()
 
     async def revoke(self, owner):
         # Session is removed by caller, so existing URLs immediately fail closed.

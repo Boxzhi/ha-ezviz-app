@@ -210,6 +210,14 @@ def open_native_app_stream(client, serial, profile, *, timeout, socket_factory=N
     read_only_quality = sanitized_quality_capabilities(
         pagelist, resource, serial=serial, channel=profile.channel,
     )
+    # Production playback follows the fresh device mapping. Explicit diagnostic
+    # profiles still retain their caller-specified stream.
+    from .cn_quality import mapped_stream
+    from dataclasses import replace
+    if getattr(client, "_ezviz_auto_quality_stream", False):
+        selected = mapped_stream(read_only_quality)
+        if selected is not None:
+            profile = replace(profile, stream_index=selected)
     client._ezviz_bootstrap_step = "session_token"
     token = _get_session_bound_stream_token(client, terminal_profile=profile.terminal_profile)
     client._ezviz_bootstrap_step = "native_url"
@@ -243,5 +251,6 @@ def open_native_app_stream(client, serial, profile, *, timeout, socket_factory=N
     transport.ezviz_stream_biz_source = stream_biz_source
     transport.ezviz_stream_biz_present = bool(stream_biz)
     transport.ezviz_quality_snapshot = read_only_quality
+    transport.ezviz_stream_index = profile.stream_index
     client._ezviz_bootstrap_step = "complete"
     return transport

@@ -1,6 +1,7 @@
 """EZVIZ App: one account, independent per-camera media sessions."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from pathlib import Path
@@ -20,6 +21,8 @@ from .stream import CameraSession, EzvizAppLiveView
 from .go2rtc import Go2rtcBridge, BridgeError
 from .cn_client import list_cn_cameras
 from .cn_ptz import PtzController, send_ptz
+from .cn_quality_control import quality_transaction
+from .cn_quality import mapped_stream
 
 _LOGGER = logging.getLogger(__name__)
 CARD_URL = f"/{DOMAIN}/static/ezviz-camera-card.js"
@@ -130,6 +133,74 @@ async def _send_camera_ptz(hass, runtime, direction, action):
         runtime.data["serial"], int(runtime.data["channel"]), direction, action)
 
 
+def _quality_public(session, result):
+    return {"status": result["status"], "snapshot": result.get("snapshot"),
+            "revision": session.quality_revision}
+
+
+async def _quality_run(hass, session, target):
+    async with session.quality_lock:
+        if session._closing:
+            return {"status": "unavailable", "snapshot": None, "revision": session.quality_revision}
+        session.quality_switching = target is not None
+        try:
+            result = await hass.async_add_executor_job(quality_transaction, session.entry.account_entry.data["token"],
+                session.entry.data["serial"], int(session.entry.data["channel"]), target)
+            snap = result.get("snapshot")
+            active = session.cloud_quality_snapshot
+            # Read requests must not overwrite the active stream's diagnostics.
+            if target is not None and (result["status"] == "changed" or
+                (result["status"] == "unchanged" and (active.get("current_video_level") != target or
+                 mapped_stream(snap, target) != session.vtm_stream_index)) or
+                result.get("attempted")):
+                if not session._closing:
+                    await hass.data[BRIDGE_KEY].reset_quality(session)
+                    session.quality_revision += 1
+                    # Do not describe the old video as the new quality. Native
+                    # bootstrap will publish the next fresh active snapshot.
+                    session.cloud_quality_snapshot = {"state": "not_probed", "source": "none",
+                        "current_video_level": None, "quality_options": [], "read_only": True,
+                        "switch_control": "not_verified"}
+            return _quality_public(session, result)
+        finally:
+            session.quality_switching = False
+            if callable(session.on_status):
+                session.on_status()
+            for listener in tuple(session.status_listeners):
+                listener()
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "ezviz_app/quality",
+    vol.Required("entity_id"): str,
+    vol.Optional("video_level"): int,
+})
+@websocket_api.async_response
+async def _quality(hass, connection, msg):
+    target = msg.get("video_level")
+    if not connection.user.permissions.check_entity(msg["entity_id"], POLICY_CONTROL if target is not None else POLICY_READ):
+        connection.send_error(msg["id"], "unauthorized", "Camera quality access denied")
+        return
+    session = _session_for_entity(hass, msg["entity_id"])
+    if session is None or session._closing:
+        connection.send_error(msg["id"], "not_found", "Camera unavailable")
+        return
+    if target is not None and (type(target) is not int or not 0 <= target <= 9):
+        connection.send_error(msg["id"], "invalid_format", "Invalid quality level")
+        return
+    if session.quality_lock.locked():
+        connection.send_error(msg["id"], "busy", "Camera quality operation in progress")
+        return
+    # Keep an in-flight write/readback/cleanup alive if the WS client leaves.
+    task = hass.async_create_background_task(_quality_run(hass, session, target), "EZVIZ quality transaction")
+    try:
+        result = await asyncio.shield(task)
+    except Exception:
+        connection.send_error(msg["id"], "quality_failed", "Camera quality operation failed")
+    else:
+        connection.send_result(msg["id"], result)
+
+
 async def async_setup(hass, config):
     hass.data.setdefault(DOMAIN, {})
     bridge = hass.data[BRIDGE_KEY] = Go2rtcBridge(hass)
@@ -137,6 +208,7 @@ async def async_setup(hass, config):
     websocket_api.async_register_command(hass, _keepalive)
     websocket_api.async_register_command(hass, _release_playback)
     websocket_api.async_register_command(hass, _ptz)
+    websocket_api.async_register_command(hass, _quality)
     hass.http.register_view(EzvizAppLiveView())
     await hass.http.async_register_static_paths([
         StaticPathConfig(f"/{DOMAIN}/static", str(Path(__file__).parent / "frontend"), False)

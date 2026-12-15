@@ -409,6 +409,9 @@ class CameraSession:
     _resume_readers: int = 0
     _reopen_times: deque[float] = field(default_factory=deque)
     _closing: bool = False
+    quality_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    quality_switching: bool = False
+    quality_revision: int = 0
     on_no_video: object | None = None
     on_status: object | None = None
     stage: str = "idle"
@@ -723,13 +726,14 @@ class CameraSession:
         from .cn_client import make_cn_client
         client = make_cn_client(self.entry.data["token"])
         client._ezviz_probe_permit = self._acquire_cloud_probe
+        client._ezviz_auto_quality_stream = True
         return client
 
     async def frames(self) -> AsyncGenerator[bytes,None]:
         """Each new reader starts at the next keyframe; closes on disconnect."""
         loop=asyncio.get_running_loop()
-        if self._closing:
-            raise LiveError("Session is closing")
+        if self._closing or self.quality_switching:
+            raise LiveError("Session is closing or switching quality")
         if loop.time() < self._cooldown_until:
             raise LiveError("Camera cooldown after failed stream")
         q = asyncio.Queue(maxsize=_VIEWER_QUEUE_LIMIT)
@@ -782,6 +786,33 @@ class CameraSession:
                 q.put_nowait(LiveError("Slow client exceeded video buffer"))
             else:
                 q.put_nowait(item)
+
+    async def reset_quality_source(self):
+        """Drain only this camera's outputs and producer; keep entity/session alive."""
+        if self._linger:
+            self._linger.cancel()
+            self._linger = None
+        camera = getattr(self, "camera_entity", None)
+        worker = getattr(camera, "stream", None)
+        if worker is not None:
+            await worker.stop()
+        tasks = [t for t in self.http_tasks.values() if t is not asyncio.current_task() and not t.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        if self._linger:
+            self._linger.cancel()
+            self._linger = None
+        if self._task:
+            self._task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._task
+        self._task = None
+        self._readers.clear()
+        self._cooldown_until = 0.
+        self._got_video = False
+        self._got_mpegts = False
 
     async def close(self):
         self._closing = True
@@ -901,6 +932,7 @@ class CameraSession:
                 self.vtm_wire_profile = getattr(stream, "ezviz_wire_profile", "upstream")
                 self.vtm_stream_biz_source = getattr(stream, "ezviz_stream_biz_source", "not_checked")
                 self.vtm_stream_biz_present = bool(getattr(stream, "ezviz_stream_biz_present", False))
+                self.vtm_stream_index = getattr(stream, "ezviz_stream_index", profile.stream_index)
                 quality = getattr(stream, "ezviz_quality_snapshot", None)
                 if isinstance(quality, dict):
                     self.cloud_quality_snapshot = {
@@ -1616,7 +1648,7 @@ class EzvizAppLiveView(HomeAssistantView):
         ):
             raise web.HTTPNotFound
         session = find_session(hass, entry_id)
-        if session is None or not hmac.compare_digest(
+        if session is None or session.quality_switching or not hmac.compare_digest(
             request.query.get("auth", "").encode(), session.capability.encode()
         ):
             raise web.HTTPNotFound

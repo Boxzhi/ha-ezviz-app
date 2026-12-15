@@ -37,7 +37,7 @@ class WebRTCCamera extends VideoRTC {
 }customElements.define('webrtc-camera',WebRTCCamera);
 '''
 SETUP=r'''() => {
- const mk=(id,serial)=>({entity_id:id,state:'idle',attributes:{ezviz_app_integration_version:'1.4.1',ezviz_app_device_serial:serial,ezviz_app_device_channel:1}});
+ const mk=(id,serial)=>({entity_id:id,state:'idle',attributes:{ezviz_app_integration_version:'1.4.2',ezviz_app_device_serial:serial,ezviz_app_device_channel:1}});
  window.calls=[];window.deferred={};window.policy={};
  window.h={states:{'camera.a':mk('camera.a','TEST0001'),'camera.b':mk('camera.b','TEST0002'),'camera.c':mk('camera.c','TEST0003'),'camera.d':mk('camera.d','TEST0004'),'sensor.a':mk('sensor.a','TEST0001')},user:{is_admin:true},hassUrl:p=>'https://example.invalid'+p,callWS(m){calls.push({...m});if(m.type==='auth/sign_path')return Promise.resolve({path:m.path+'&authSig=mock'});if(m.type==='ezviz_app/prepare_playback'){let id=m.entity_id.split('.')[1];if(policy[id]==='defer')return new Promise(r=>deferred[id]=r);if(policy[id]?.includes(m.mode))return Promise.reject(Error('not_ready'));return Promise.resolve({stream:'ezviz_app_'+({a:'aaaa',b:'bbbb',c:'cccc',d:'dddd'}[id])+(m.refresh_audio?'_654321':'_123456')+(m.mode==='webrtc'?'_rtc':'')});}return Promise.resolve({});}};
  window.add=(serial)=>{const el=document.createElement('ezviz-camera-card');el.style.width='420px';el.setConfig({device_serial:serial,muted:true});document.body.append(el);el.hass=h;el._capabilities=()=>({rtc:true,mse:true,hevcRTC:true,hevcMSE:true});return el;};
@@ -74,18 +74,18 @@ with sync_playwright() as pw:
     assert page.evaluate("a._q('.identity').hidden&&a._q('.overlay').hidden&&b._q('.identity').hidden")
     assert page.evaluate("a._activePlayer==='webrtc'&&b._activePlayer==='hls'&&a._media.muted&&b._media.muted&&opened.every(x=>x.signed)")
     assert page.evaluate("Array.from(a.shadowRoot.querySelectorAll('#controls .control')).map(b=>b.id).join(',')==='fullscreen,screenshot,pip,quality,ptz,stop,sound'")
-    assert page.evaluate("a._q('#quality').hidden&&b._q('#quality').hidden&&a._q('#ptz').hidden&&b._q('#ptz').hidden")
+    assert page.evaluate("!a._q('#quality').hidden&&!b._q('#quality').hidden&&a._q('#ptz').hidden&&b._q('#ptz').hidden")
     page.evaluate("""Object.assign(h.states['sensor.a'].attributes,{ezviz_app_camera_quality_state:'available',ezviz_app_camera_current_video_level:3,ezviz_app_camera_quality_options:[{video_level:3,name:'超清'},{video_level:4,name:'极清'}]});a.hass=h;b.hass=h""")
-    assert page.evaluate("!a._q('#quality').hidden&&a._q('#quality').textContent==='超清'&&b._q('#quality').hidden&&a._q('#quality').tagName==='SPAN'&&getComputedStyle(a._q('#quality')).pointerEvents==='none'")
+    assert page.evaluate("!a._q('#quality').hidden&&a._q('#quality').textContent==='超清'&&!b._q('#quality').hidden&&a._q('#quality').tagName==='BUTTON'&&b._q('#quality').textContent==='画质'")
     page.evaluate("h.states['sensor.a'].attributes.ezviz_app_camera_current_video_level=4;a.hass=h")
     assert page.evaluate("a._q('#quality').textContent==='极清'")
     assert page.evaluate("""() => {const badge=a._q('#quality');const observer=new MutationObserver(()=>{});observer.observe(badge,{attributes:true,childList:true,subtree:true});for(let i=0;i<10;i++){a._updateStatus();a.hass=h;}const changes=observer.takeRecords();observer.disconnect();return changes.length===0;}""")
     page.evaluate("h.states['sensor.a'].state='stream_error';a.hass=h")
-    assert page.evaluate("a._q('#quality').hidden")
+    assert page.evaluate("a._q('#quality').textContent==='画质'&&!a._q('#quality').hidden")
     page.evaluate("h.states['sensor.a'].state='idle';a.hass=h")
     assert page.evaluate("a._q('#quality').textContent==='极清'&&!a._q('#quality').hidden")
     page.evaluate("h.states['sensor.a'].attributes.ezviz_app_camera_quality_options=[];a.hass=h")
-    assert page.evaluate("a._q('#quality').hidden")
+    assert page.evaluate("a._q('#quality').textContent==='画质'&&!a._q('#quality').hidden")
     page.evaluate("a._showControls(true);a._toggleSound()")
     assert page.evaluate("!a._media.muted&&b._media.muted&&a._q('#sound').getAttribute('aria-pressed')==='true'")
     with page.expect_download(timeout=5000) as dl:page.evaluate('a._screenshot()')

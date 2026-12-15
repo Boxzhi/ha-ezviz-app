@@ -102,3 +102,16 @@ def sanitized_quality_capabilities(pagelist: dict, resource: dict, *, serial: st
         if options:
             break
     return result
+
+
+def mapped_stream(snapshot, level=None):
+    """Resolve one unambiguous advertised stream. Never infer from level."""
+    if not isinstance(snapshot, Mapping) or snapshot.get("state") != "available":
+        return None
+    if level is None:
+        level = snapshot.get("current_video_level")
+    if type(level) is not int:
+        return None
+    matches = [q for q in snapshot.get("quality_options", []) if q.get("video_level") == level]
+    streams = {q.get("stream_type") for q in matches}
+    return next(iter(streams)) if len(streams) == 1 and streams <= {1, 2} else None

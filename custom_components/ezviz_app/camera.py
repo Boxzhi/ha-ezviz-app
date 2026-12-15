@@ -65,6 +65,7 @@ class EzvizAppCamera(HACamera):
             "ezviz_app_output_codec": self.session.output_codec,
             "ezviz_app_configured_video_mode": self.entry.options.get("video_output_mode", "h264_compatible"),
             "ezviz_app_configured_audio_mode": self.entry.options.get("audio_delivery_mode", "auto"),
+            "ezviz_app_quality_revision": self.session.quality_revision,
             "ezviz_app_configured_stream_index": self.entry.options.get("stream_index", 1),
             "ezviz_app_output_mode": self.session.output_mode,
             "ezviz_app_output_max_width": self.session.output_max_width,
