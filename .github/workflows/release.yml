@@ -8,6 +8,7 @@ on:
       - offline_tests/digital_zoom_browser_smoke.py
       - offline_tests/ptz_state_smoke.py
       - offline_tests/ptz_card_browser_smoke.py
+      - offline_tests/presentation_browser_smoke.py
       - custom_components/ezviz_app/cn_ptz.py
       - .github/workflows/release.yml
       - ezviz-app-source-v1.3.7.zip
@@ -110,6 +111,7 @@ jobs:
         run: |
           python offline_tests/integration_lifecycle_smoke.py
           python offline_tests/ptz_card_browser_smoke.py
+          python offline_tests/presentation_browser_smoke.py
           python offline_tests/digital_zoom_browser_smoke.py
           python offline_tests/daily_card_browser_smoke.py
       - name: Commit imported source

@@ -1,4 +1,4 @@
-/* EZVIZ Camera v1.4.0. Independent production player; no test UI. */
+/* EZVIZ Camera v1.4.1. Independent production player; no test UI. */
 function bounded(promise,ms){let timer;return Promise.race([Promise.resolve(promise),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),ms);})]).finally(()=>clearTimeout(timer));}
 function createTransport(){
   if(!customElements.get('ezviz-camera-transport')){
@@ -30,7 +30,7 @@ function createTransport(){
   }
   return document.createElement('ezviz-camera-transport');
 }
-const VERSION = "1.4.0";
+const VERSION = "1.4.1";
 const ICON_PLAY = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M12.1 6.7 C10.2 5.6 9.3 6.9 9.3 9.2 L9.3 22.8 C9.3 25.1 10.2 26.4 12.1 25.3 L25.1 18 C27.7 16.5 27.7 15.5 25.1 14 Z"/></svg>';
 const HTML = `
     <style>
@@ -43,7 +43,7 @@ const HTML = `
       .video > *{display:block;width:100%;height:100%}
       .video{transform-origin:50% 50%}
       .gesture-surface{position:absolute;inset:0;z-index:1;display:none;touch-action:pan-y;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
-      .viewport.live:not([data-pip="active"]):not(.native-fullscreen) .gesture-surface{display:block}
+      .viewport.live:not([data-pip="active"]):not([data-pip="pending"]):not(.native-fullscreen) .gesture-surface{display:block}
       .viewport.zoomed .gesture-surface{touch-action:none;cursor:grab}
       .viewport.zoomed .gesture-surface:active{cursor:grabbing}
       /* The floating physical PTZ panel is independent of the digital video layer. */
@@ -125,6 +125,10 @@ const HTML = `
     .viewport.live.controls-visible #controls{opacity:1;visibility:visible;transform:translateY(0);
       transition:opacity .18s ease,transform .18s ease;pointer-events:auto}
     .viewport.live.controls-visible #shade{opacity:1}
+     .viewport[data-pip="pending"] #controls,.viewport[data-pip="active"] #controls{
+       visibility:hidden!important;opacity:0!important;pointer-events:none!important;transition:none!important}
+     .viewport[data-pip="pending"] #shade,.viewport[data-pip="active"] #shade{
+       opacity:0!important;transition:none!important}
     /* Card mode does not use the phone safe-area; real fullscreen does. */
     .viewport.fullscreen-active #controls{bottom:max(7px,env(safe-area-inset-bottom))}
     .cluster{display:flex;align-items:center;gap:4px}
@@ -140,6 +144,7 @@ const HTML = `
     #fullscreen svg{width:22px;height:22px}
     #screenshot svg{width:23px;height:23px;stroke-width:1.98}
     #pip svg{width:26px;height:26px;stroke-width:1.75}
+     #ptz svg{width:24px;height:24px;stroke-width:1.65}
     .control[hidden]{display:none!important}
     #quality{flex:0 0 auto;width:auto;min-width:36px;padding:0 5px;font-size:13px;font-weight:500;white-space:nowrap;cursor:default;user-select:none;pointer-events:none}
     #sound svg{width:23px;height:23px}
@@ -179,7 +184,7 @@ const HTML = `
       </button>
       <span class="control" id="quality" hidden role="status" aria-label="设备画质"></span>
       <button class="control" id="ptz" type="button" aria-label="云台控制" title="云台控制" aria-expanded="false" hidden>
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v12M6 12h12m-8-4 2-2 2 2m-4 8 2 2 2-2M8 10l-2 2 2 2m8-4 2 2-2 2"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.3"/><path d="M8.7 4.2 12 1.6 15.3 4.2 M8.7 19.8 12 22.4 15.3 19.8 M4.2 8.7 1.6 12 4.2 15.3 M19.8 8.7 22.4 12 19.8 15.3"/></svg>
       </button>
     </div>
     <div class="cluster">
@@ -255,7 +260,7 @@ class VideoViewportGesture {
       e.preventDefault();this.toggleAt(this.point(e));this.card._showControls(true);
     });
   }
-  active(){return this.stage.classList.contains('live')&&!this.card._pip&&!this.stage.classList.contains('native-fullscreen');}
+  active(){return this.stage.classList.contains('live')&&!this.card._pipBlocksControls()&&!this.stage.classList.contains('native-fullscreen');}
   connect(){
     if(typeof ResizeObserver==='function'&&!this.observer){this.observer=new ResizeObserver(this.onResize);this.observer.observe(this.stage);}
     window.addEventListener('resize',this.onResize);
@@ -563,6 +568,7 @@ class EzvizCameraCard extends HTMLElement {
     this._mediaListeners = [];
     this._hideTimer = this._toastTimer = this._offTimer = this._detachTimer = null;
     this._presentationTimer = null;
+    this._pipRequest=null;this._fullIntent=null;this._fullReturn=null;
     this._pip = false; this._nativeFull = false; this._presentationPending = false;
     this._offscreen = false;
     this._soundMuted = true;
@@ -581,7 +587,7 @@ class EzvizCameraCard extends HTMLElement {
         if (this._mobile && this._isPlaying && !this._isPresented()) this._suspend();
       } else {
         this._lastAdvance=performance.now();
-        this._resumeIfVisible();
+        this._resumeIfVisible();this._recoverFullscreen();
       }
     };
     this._onFullscreen = () => {this._syncPresentation();};
@@ -896,6 +902,8 @@ class EzvizCameraCard extends HTMLElement {
     if(viewer&&entity&&this._hass)void this._hass.callWS({type:'ezviz_app/release_playback',entity_id:entity,viewer}).catch(()=>{});
   }
   _closeView(){
+    this._clearPiPRequest();this._clearFullscreenReturn();this._fullIntent=null;
+    this._q('.viewport').dataset.pip='inactive';
     clearInterval(this._timer);this._timer=null;
     this._ptz.close();this._zoom.reset();
     const media=this._media;this._unbindMedia();
@@ -912,7 +920,8 @@ class EzvizCameraCard extends HTMLElement {
     const stage=this._q('.viewport');if(!stage)return;
     const v=this._findVideo(this._view);
     const ready=!!(v&&v.videoWidth>0&&v.readyState>=2);
-    const live=!!(this._isPlaying&&ready&&this._ready&&v.paused!==true);
+    const recovering=!!((this._fullIntent?.entered&&this._fullIntent.wasPlaying&&this._fullIntent.video===v&&this._fullIntent.generation===this._generation)||(this._fullReturn&&this._fullReturn.video===v&&this._fullReturn.generation===this._generation&&!this._fullReturn.failed));
+    const live=!!(this._isPlaying&&ready&&this._ready&&(v.paused!==true||recovering));
     const resume=this._isPlaying&&ready&&v.paused===true&&!live;
     const err=!!this._bindingError||(!this._isPlaying&&/失败|错误|超时|不一致|不可用|不兼容/.test(this._status||''));
     const state=live?'live':resume?'resume':this._isPlaying?'loading':err?'error':'idle';
@@ -933,6 +942,8 @@ class EzvizCameraCard extends HTMLElement {
     const old=this._media;
     this._unbindMedia();
     if(old&&old!==v){
+      this._clearPiPRequest();this._clearFullscreenReturn();this._fullIntent=null;
+      this._q('.viewport').dataset.pip='inactive';
       try{if(old.webkitPresentationMode==='picture-in-picture'||old.webkitPresentationMode==='fullscreen')old.webkitSetPresentationMode('inline');}catch(_){}
       try{if(document.pictureInPictureElement===old)Promise.resolve(document.exitPictureInPicture()).catch(()=>{});}catch(_){}
       this._pip=false;this._nativeFull=false;this._q('.pip-placeholder').hidden=true;
@@ -951,7 +962,7 @@ class EzvizCameraCard extends HTMLElement {
     on('webkitendfullscreen',()=>{this._nativeFull=false;this._syncPresentation();});
     on('resize',()=>this._zoom.clamp());
     on('playing',()=>this._updateStatus());
-    on('pause',()=>this._updateStatus());
+    on('pause',()=>{this._recoverFullscreen();this._updateStatus();});
     this._q('#pip').hidden=!(typeof v.webkitSetPresentationMode==='function'||(document.pictureInPictureEnabled&&typeof v.requestPictureInPicture==='function'));
     this._updateSound();
   }
@@ -986,9 +997,16 @@ class EzvizCameraCard extends HTMLElement {
     this._soundMuted=!v.muted;v.muted=this._soundMuted;if(this._view)this._view.muted=this._soundMuted;
     this._updateSound();this._scheduleHide(3000);
   }
-  _scheduleHide(ms=3000){clearTimeout(this._hideTimer);this._hideTimer=setTimeout(()=>{
+  _hideControlsNow(){
+    clearTimeout(this._hideTimer);this._hideTimer=null;
+    this._q('.viewport').classList.remove('controls-visible');
+    const focused=this.shadowRoot.activeElement;
+    if(focused&&this._q('#controls').contains(focused))focused.blur();
+  }
+  _pipBlocksControls(){return !!(this._pipRequest||this._pip||this._media?.webkitPresentationMode==='picture-in-picture');}
+  _scheduleHide(ms=3000){clearTimeout(this._hideTimer);this._hideTimer=null;if(this._pipBlocksControls())return;this._hideTimer=setTimeout(()=>{
     if(!this._q('#controls:focus-within'))this._q('.viewport').classList.remove('controls-visible');},ms);}
-  _showControls(touch){const s=this._q('.viewport');if(!s.classList.contains('live')||this._ptz.opened)return;s.classList.add('controls-visible');clearTimeout(this._hideTimer);if(touch)this._scheduleHide(3000);}
+  _showControls(touch){const s=this._q('.viewport');if(!s.classList.contains('live')||this._ptz.opened||this._pipBlocksControls())return;s.classList.add('controls-visible');clearTimeout(this._hideTimer);if(touch)this._scheduleHide(3000);}
   _toast(text){const t=this._q('#toast');t.textContent=text;t.classList.add('on');clearTimeout(this._toastTimer);this._toastTimer=setTimeout(()=>t.classList.remove('on'),2300);}
   _screenshot(){
     const v=this._media;if(!v||v.readyState<2||!v.videoWidth)return;
@@ -1001,16 +1019,77 @@ class EzvizCameraCard extends HTMLElement {
     }catch(_){this._toast('截图失败，请重试');}this._scheduleHide(3000);
   }
   _isFullscreen(){const v=this._media,s=this._q('.viewport');return !!(this._nativeFull||v?.webkitDisplayingFullscreen||v?.webkitPresentationMode==='fullscreen'||this.shadowRoot.fullscreenElement===s||document.fullscreenElement===s||document.webkitFullscreenElement===s||document.fullscreenElement===this);}
-  _isPresented(){return this._presentationPending||this._pip||this._media?.webkitPresentationMode==='picture-in-picture'||this._isFullscreen();}
+  _isPresented(){return this._presentationPending||!!this._pipRequest||this._pip||this._media?.webkitPresentationMode==='picture-in-picture'||this._isFullscreen();}
   _pendingPresentation(){this._presentationPending=true;clearTimeout(this._presentationTimer);this._presentationTimer=setTimeout(()=>{this._presentationPending=false;this._syncPresentation();},1200);}
+  _clearPiPRequest(){
+    const request=this._pipRequest;this._pipRequest=null;
+    if(request)clearTimeout(request.timer);
+  }
+  _finishPiPRequest(request,message){
+    if(this._pipRequest!==request)return;
+    this._clearPiPRequest();this._syncPresentation();
+    if(message){this._showControls(true);this._toast(message);}
+  }
+  _clearFullscreenReturn(){
+    const recovery=this._fullReturn;this._fullReturn=null;
+    if(recovery)clearTimeout(recovery.timer);
+  }
+  _rememberFullscreen(v){
+    if(!v||!this._isPlaying||!this._ready)return;
+    if(this._fullIntent?.video===v&&this._fullIntent.generation===this._generation&&this._fullIntent.entered)return;
+    this._clearFullscreenReturn();
+    this._fullIntent={video:v,generation:this._generation,wasPlaying:!v.paused,entered:false};
+  }
+  _recoverFullscreen(){
+    const r=this._fullReturn;
+    if(!r||r.failed||r.inFlight||!this._current(r.generation)||this._media!==r.video||
+       document.hidden||this._offscreen||this._isFullscreen()||this._pipBlocksControls())return;
+    const v=r.video;
+    if(!v.paused||r.attempts>=2)return;
+    r.inFlight=true;r.attempts++;
+    const failed=err=>{
+      if(this._fullReturn!==r)return;
+      r.inFlight=false;
+      if(err?.name==='AbortError'&&r.attempts<2)return;
+      r.failed=true;this._updateStatus();
+    };
+    try{Promise.resolve(v.play()).then(()=>{
+      if(this._fullReturn!==r)return;
+      r.inFlight=false;this._updateStatus();
+    },failed);}catch(err){failed(err);}
+  }
+  _syncFullscreenReturn(v,full){
+    if(full){
+      if(!this._fullIntent||this._fullIntent.video!==v||this._fullIntent.generation!==this._generation)this._rememberFullscreen(v);
+      if(this._fullIntent)this._fullIntent.entered=true;
+      return;
+    }
+    const intent=this._fullIntent;
+    if(!intent?.entered)return;
+    this._fullIntent=null;
+    if(!intent.wasPlaying||intent.video!==v||!this._current(intent.generation))return;
+    this._clearFullscreenReturn();
+    const r=this._fullReturn={video:v,generation:intent.generation,attempts:0,inFlight:false,failed:false,timer:null};
+    this._lastAdvance=performance.now();
+    // A pause may arrive after the browser has exited native fullscreen.
+    r.timer=setTimeout(()=>{
+      if(this._fullReturn!==r)return;
+      this._recoverFullscreen();
+      this._clearFullscreenReturn();this._updateStatus();
+    },1500);
+    this._recoverFullscreen();
+  }
   _syncPresentation(){
     const v=this._media,s=this._q('.viewport');
     if(v&&typeof v.webkitPresentationMode==='string')this._pip=v.webkitPresentationMode==='picture-in-picture'||document.pictureInPictureElement===v;
     const full=this._isFullscreen();
+    if(this._pip)this._clearPiPRequest();
+    s.dataset.pip=this._pip?'active':this._pipRequest?'pending':'inactive';
+    if(this._pipBlocksControls())this._hideControlsNow();
+    this._syncFullscreenReturn(v,full);
     s.classList.toggle('fullscreen-active',full);this._q('.pip-placeholder').hidden=!this._pip;
     s.classList.toggle('native-fullscreen',!!(this._nativeFull||v?.webkitDisplayingFullscreen||v?.webkitPresentationMode==='fullscreen'));
     this._ptz.close();this._zoom.cancel();this._zoom.clamp();
-    s.dataset.pip=this._pip?'active':'inactive';
     const p=this._q('#pip'),f=this._q('#fullscreen');p.title=this._pip?'退出画中画':'画中画';p.setAttribute('aria-label',p.title);p.setAttribute('aria-pressed',String(this._pip));
     f.title=full?'退出全屏':'全屏';f.setAttribute('aria-label',f.title);f.setAttribute('aria-pressed',String(full));
     f.querySelector('svg').innerHTML=full?'<path d="M8 3v5H3"/><path d="M16 3v5h5"/><path d="M21 16h-5v5"/><path d="M3 16h5v5"/>':'<path d="M3 8V5a2 2 0 0 1 2-2h3"/><path d="M16 3h3a2 2 0 0 1 2 2v3"/><path d="M21 16v3a2 2 0 0 1-2 2h-3"/><path d="M8 21H5a2 2 0 0 1-2-2v-3"/>';
@@ -1018,17 +1097,41 @@ class EzvizCameraCard extends HTMLElement {
     if(this._isPlaying&&!this._isPresented()){if(document.hidden&&this._mobile)this._suspend();else if(!document.hidden&&this._offscreen)this._stop('presentation_exit_offscreen');}
   }
   _togglePiP(){
-    const v=this._media;if(!v||v.readyState<2)return;this._pendingPresentation();
+    const v=this._media;if(!v||v.readyState<2||this._pipRequest)return;
+    if(this._pip||v.webkitPresentationMode==='picture-in-picture'||document.pictureInPictureElement===v){
+      this._pendingPresentation();
+      try{
+        if(v.webkitPresentationMode==='picture-in-picture')v.webkitSetPresentationMode('inline');
+        else if(typeof document.exitPictureInPicture==='function')Promise.resolve(document.exitPictureInPicture()).catch(()=>this._toast('无法退出画中画'));
+      }catch(_){this._toast('无法退出画中画');}
+      return;
+    }
+    this._pendingPresentation();
+    const request=this._pipRequest={video:v,generation:this._generation,timer:null};
+    this._q('.viewport').dataset.pip='pending';this._hideControlsNow();
+    const fail=()=>this._finishPiPRequest(request,'当前环境无法进入画中画');
+    request.timer=setTimeout(()=>{
+      if(this._pipRequest!==request)return;
+      this._syncPresentation();
+      if(this._pipRequest===request)fail();
+    },5000);
     try{
-      if(v.webkitPresentationMode==='picture-in-picture'){v.webkitSetPresentationMode('inline');}
-      else if(document.pictureInPictureElement===v||this._pip&&typeof document.exitPictureInPicture==='function'){Promise.resolve(document.exitPictureInPicture()).catch(()=>this._toast('无法退出画中画'));}
-      else if(typeof v.webkitSetPresentationMode==='function'&&(!v.webkitSupportsPresentationMode||v.webkitSupportsPresentationMode('picture-in-picture'))){v.webkitSetPresentationMode('picture-in-picture');}
-      else if(typeof v.requestPictureInPicture==='function'){Promise.resolve(v.requestPictureInPicture()).catch(()=>this._toast('当前环境无法进入画中画'));}
-      else this._toast('当前浏览器不支持画中画');
-    }catch(_){this._toast('当前环境无法进入画中画');}this._scheduleHide(3000);
+      if(typeof v.webkitSetPresentationMode==='function'&&(!v.webkitSupportsPresentationMode||v.webkitSupportsPresentationMode('picture-in-picture'))){
+        v.webkitSetPresentationMode('picture-in-picture');this._syncPresentation();
+      }else if(typeof v.requestPictureInPicture==='function'){
+        Promise.resolve(v.requestPictureInPicture()).then(()=>{
+          if(this._pipRequest===request){
+            if(document.pictureInPictureElement===v)this._pip=true;
+            this._syncPresentation();
+          }
+        },fail);
+      }else fail();
+    }catch(_){fail();}
   }
   _toggleFullscreen(){
-    const v=this._media,s=this._q('.viewport');if(!v)return;this._pendingPresentation();
+    const v=this._media,s=this._q('.viewport');if(!v)return;
+    if(!this._isFullscreen())this._rememberFullscreen(v);
+    this._pendingPresentation();
     try{
       if(this._isFullscreen()){
         if((this._nativeFull||v.webkitDisplayingFullscreen)&&typeof v.webkitExitFullscreen==='function')v.webkitExitFullscreen();
@@ -1042,7 +1145,7 @@ class EzvizCameraCard extends HTMLElement {
   _stop(reason='user'){
     this._resumeIntent=null;
     // Close only this card's media and presentation; HA owns shared stream lifetime.
-    const v=this._media;const full=this._isFullscreen();this._unbindMedia();
+    const v=this._media;const full=this._isFullscreen();this._clearPiPRequest();this._clearFullscreenReturn();this._fullIntent=null;this._unbindMedia();
     clearTimeout(this._hideTimer);clearTimeout(this._toastTimer);clearTimeout(this._offTimer);clearTimeout(this._presentationTimer);
     this._presentationPending=false;this._pip=false;this._nativeFull=false;
     try{if(v?.webkitPresentationMode&&v.webkitPresentationMode!=='inline')v.webkitSetPresentationMode('inline');else if(v?.webkitDisplayingFullscreen)v.webkitExitFullscreen?.();}catch(_){}
