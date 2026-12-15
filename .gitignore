@@ -1,0 +1,22 @@
+# Python / test output
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.coverage
+htmlcov/
+# Local credentials and HA state
+.env
+.env.*
+secrets.yaml
+.storage/
+*.log
+*.db
+*.db-wal
+*.db-shm
+# Private diagnostics / local backups
+*.zip
+.DS_Store
+# Product photo redistribution rights not yet verified
+/custom_components/ezviz_app/frontend/assets/ezviz-outdoor-bullet.webp
+/custom_components/ezviz_app/frontend/assets/ezviz-outdoor-ptz.webp
