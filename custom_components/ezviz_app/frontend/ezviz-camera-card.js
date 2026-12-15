@@ -1,4 +1,4 @@
-/* EZVIZ Camera v1.3.8. Independent production player; no test UI. */
+/* EZVIZ Camera v1.3.9. Independent production player; no test UI. */
 function bounded(promise,ms){let timer;return Promise.race([Promise.resolve(promise),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),ms);})]).finally(()=>clearTimeout(timer));}
 function createTransport(){
   if(!customElements.get('ezviz-camera-transport')){
@@ -30,7 +30,7 @@ function createTransport(){
   }
   return document.createElement('ezviz-camera-transport');
 }
-const VERSION = "1.3.8";
+const VERSION = "1.3.9";
 const ICON_PLAY = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M12.1 6.7 C10.2 5.6 9.3 6.9 9.3 9.2 L9.3 22.8 C9.3 25.1 10.2 26.4 12.1 25.3 L25.1 18 C27.7 16.5 27.7 15.5 25.1 14 Z"/></svg>';
 const HTML = `
     <style>
@@ -41,6 +41,11 @@ const HTML = `
         background:#03070a}
       .frame-slot,.video{position:absolute;inset:0;width:100%;height:100%;border:0}
       .video > *{display:block;width:100%;height:100%}
+      .video{transform-origin:50% 50%}
+      .gesture-surface{position:absolute;inset:0;z-index:1;display:none;touch-action:pan-y;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+      .viewport.live:not([data-pip="active"]):not(.native-fullscreen) .gesture-surface{display:block}
+      .viewport.zoomed .gesture-surface{touch-action:none;cursor:grab}
+      .viewport.zoomed .gesture-surface:active{cursor:grabbing}
       /* The same native video remains active below the PiP placeholder. */
       .pip-placeholder{position:absolute;inset:0;z-index:2;display:flex;flex-direction:column;
         align-items:center;justify-content:center;gap:8px;padding:18px;text-align:center;
@@ -129,6 +134,7 @@ const HTML = `
     <div class="card shell">
       <div class="viewport" data-state="idle">
         <div class="frame-slot video"></div>
+        <div class="gesture-surface" aria-hidden="true"></div>
         <div class="pip-placeholder" hidden aria-live="polite" aria-label="画中画播放中">
           <div class="pip-placeholder-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M13 12h6v5h-6z"></path></svg>
@@ -192,6 +198,145 @@ function resolveCamera(hass, config) {
     {error:found.length ? '设备匹配不唯一，请指定 camera 实体' : '尚未添加此设备的 App 直连集成'};
 }
 
+// Digital viewport only: no changes to media, player, stream or camera.
+class VideoViewportGesture {
+  constructor(card, stage, layer, surface) {
+    this.card=card;this.stage=stage;this.layer=layer;this.surface=surface;
+    this.scale=1;this.x=0;this.y=0;this.touch=null;this.mouse=null;
+    this.tap=null;this.tapTimer=null;this.lastTouch=-Infinity;this.suppressDoubleUntil=0;
+    this.onResize=()=>this.clamp();
+    const listen=(name,fn,options)=>surface.addEventListener(name,fn,options);
+    listen('touchstart',e=>this.touchStart(e),{passive:false});
+    listen('touchmove',e=>this.touchMove(e),{passive:false});
+    listen('touchend',e=>this.touchEnd(e),{passive:false});
+    listen('touchcancel',()=>this.cancel(),{passive:true});
+    listen('wheel',e=>this.wheel(e),{passive:false});
+    listen('pointerdown',e=>this.mouseDown(e));
+    listen('pointermove',e=>this.mouseMove(e));
+    listen('pointerup',e=>this.mouseEnd(e));
+    listen('pointercancel',e=>this.mouseEnd(e));
+    listen('lostpointercapture',e=>this.mouseEnd(e));
+    listen('dblclick',e=>{
+      if(!this.active()||e.sourceCapabilities?.firesTouchEvents||performance.now()-this.lastTouch<700||performance.now()<this.suppressDoubleUntil)return;
+      e.preventDefault();this.toggleAt(this.point(e));this.card._showControls(true);
+    });
+  }
+  active(){return this.stage.classList.contains('live')&&!this.card._pip&&!this.stage.classList.contains('native-fullscreen');}
+  connect(){
+    if(typeof ResizeObserver==='function'&&!this.observer){this.observer=new ResizeObserver(this.onResize);this.observer.observe(this.stage);}
+    window.addEventListener('resize',this.onResize);
+  }
+  disconnect(){this.observer?.disconnect();this.observer=null;window.removeEventListener('resize',this.onResize);this.reset();}
+  point(e){const r=this.stage.getBoundingClientRect();return {x:e.clientX-r.left-r.width/2,y:e.clientY-r.top-r.height/2};}
+  limits(scale=this.scale){
+    const w=this.stage.clientWidth,h=this.stage.clientHeight,v=this.card._media;
+    const vw=v?.videoWidth||w,vh=v?.videoHeight||h;
+    const fit=vw>0&&vh>0?Math.min(w/vw,h/vh):0;
+    return {x:Math.max(0,(vw*fit*scale-w)/2),y:Math.max(0,(vh*fit*scale-h)/2)};
+  }
+  set(scale,x=this.x,y=this.y){
+    if(![scale,x,y].every(Number.isFinite))return;
+    this.scale=Math.min(4,Math.max(1,scale));
+    if(this.scale<=1.0001)this.scale=1;
+    const b=this.limits();
+    this.x=Math.max(-b.x,Math.min(b.x,x));this.y=Math.max(-b.y,Math.min(b.y,y));
+    if(this.scale===1){this.x=0;this.y=0;}
+    this.stage.classList.toggle('zoomed',this.scale>1);
+    const transform=this.scale===1?'':'translate3d('+this.x+'px,'+this.y+'px,0) scale('+this.scale+')';
+    if(this.layer.style.transform!==transform)this.layer.style.transform=transform;
+  }
+  clamp(){this.set(this.scale);}
+  zoomAt(scale,from,to=from){
+    scale=Math.min(4,Math.max(1,scale));
+    const ratio=scale/this.scale;
+    this.set(scale,to.x-(from.x-this.x)*ratio,to.y-(from.y-this.y)*ratio);
+  }
+  toggleAt(p){if(this.scale>1)this.set(1);else this.zoomAt(2,p);}
+  clearTap(){clearTimeout(this.tapTimer);this.tapTimer=null;this.tap=null;}
+  cancel(){
+    this.touch=null;
+    const id=this.mouse?.id;this.mouse=null;
+    try{if(id!=null&&this.surface.hasPointerCapture(id))this.surface.releasePointerCapture(id);}catch(_){}
+    this.clearTap();
+  }
+  reset(){this.cancel();this.set(1);}
+  wheel(e){
+    if(!this.active()||!e.deltaY)return;
+    if(this.scale===1&&e.deltaY>0&&!e.ctrlKey)return; // allow scroll down at original size
+    e.preventDefault();this.clearTap();
+    const unit=e.deltaMode===1?16:e.deltaMode===2?this.stage.clientHeight:1;
+    this.zoomAt(this.scale*Math.exp(-Math.max(-400,Math.min(400,e.deltaY*unit))*.003),this.point(e));
+  }
+  mouseDown(e){
+    if(!this.active()||e.pointerType==='touch'||e.button!==0||this.scale===1)return;
+    this.mouse={id:e.pointerId,p:this.point(e),moved:false};
+    try{this.surface.setPointerCapture(e.pointerId);}catch(_){}
+  }
+  mouseMove(e){
+    const m=this.mouse;if(!m||m.id!==e.pointerId||!this.active())return;
+    const p=this.point(e),dx=p.x-m.p.x,dy=p.y-m.p.y;
+    if(Math.abs(dx)+Math.abs(dy)>0){m.moved=true;this.set(this.scale,this.x+dx,this.y+dy);}
+    m.p=p;e.preventDefault();
+  }
+  mouseEnd(e){
+    const m=this.mouse;if(!m||m.id!==e.pointerId)return;
+    this.mouse=null;if(m.moved)this.suppressDoubleUntil=performance.now()+350;
+    try{if(this.surface.hasPointerCapture(e.pointerId))this.surface.releasePointerCapture(e.pointerId);}catch(_){}
+  }
+  touches(e){return Array.from(e.touches).slice(0,2).map(t=>({...this.point(t),id:t.identifier}));}
+  pair(points){const [a,b]=points;return {p:{x:(a.x+b.x)/2,y:(a.y+b.y)/2},d:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y))};}
+  touchStart(e){
+    if(!this.active())return;
+    this.lastTouch=performance.now();const points=this.touches(e);
+    if(points.length>=2){
+      if(e.cancelable)e.preventDefault();this.clearTap();
+      this.touch={kind:'pinch',...this.pair(points),multi:true};return;
+    }
+    if(points.length===1){
+      if(this.scale>1&&e.cancelable)e.preventDefault();
+      const p=points[0];this.touch={kind:'single',p,start:p,at:performance.now(),moved:false,multi:false};
+    }
+  }
+  touchMove(e){
+    if(!this.active()||!this.touch)return;
+    this.lastTouch=performance.now();const points=this.touches(e),t=this.touch;
+    if(points.length>=2){
+      if(e.cancelable)e.preventDefault();this.clearTap();
+      const next=this.pair(points);
+      if(t.kind==='pinch')this.zoomAt(this.scale*next.d/t.d,t.p,next.p);
+      this.touch={kind:'pinch',...next,multi:true};return;
+    }
+    if(points.length!==1)return;
+    const p=points[0];
+    if(t.kind!=='single'||t.p.id!==p.id){this.touch={kind:'single',p,start:p,at:performance.now(),moved:true,multi:true};return;}
+    if(Math.hypot(p.x-t.start.x,p.y-t.start.y)>8){t.moved=true;this.clearTap();}
+    if(this.scale>1){
+      if(e.cancelable)e.preventDefault();
+      this.set(this.scale,this.x+p.x-t.p.x,this.y+p.y-t.p.y);
+    }
+    t.p=p;
+  }
+  touchEnd(e){
+    if(!this.touch)return;
+    this.lastTouch=performance.now();const t=this.touch,points=this.touches(e);
+    if((t.multi||this.scale>1)&&e.cancelable)e.preventDefault();
+    if(points.length>=2){this.touch={kind:'pinch',...this.pair(points),multi:true};return;}
+    if(points.length===1){const p=points[0];this.touch={kind:'single',p,start:p,at:performance.now(),moved:true,multi:true};return;}
+    this.touch=null;
+    if(t.kind!=='single'||t.multi||t.moved||performance.now()-t.at>350||!this.active())return;
+    const p=t.p,now=performance.now();
+    if(this.tap&&now-this.tap.at<=300&&Math.hypot(p.x-this.tap.p.x,p.y-this.tap.p.y)<=28){
+      this.clearTap();this.toggleAt(p);this.card._showControls(true);return;
+    }
+    this.clearTap();this.tap={p,at:now};
+    this.tapTimer=setTimeout(()=>{
+      this.tap=null;this.tapTimer=null;if(!this.active())return;
+      if(this.stage.classList.contains('controls-visible'))this.stage.classList.remove('controls-visible');
+      else this.card._showControls(true);
+    },300);
+  }
+}
+
 class EzvizCameraCard extends HTMLElement {
   constructor() {
     super();
@@ -239,15 +384,7 @@ class EzvizCameraCard extends HTMLElement {
     stage.addEventListener('pointermove', e => {if(e.pointerType==='mouse')this._showControls(false);}, {passive:true});
     stage.addEventListener('pointerenter', e => {if(e.pointerType==='mouse')this._showControls(false);});
     stage.addEventListener('pointerleave', e => {if(e.pointerType==='mouse')this._scheduleHide(800);});
-    stage.addEventListener('pointerdown', e => {if(e.pointerType==='touch'||e.pointerType==='pen')this._touch={id:e.pointerId,x:e.clientX,y:e.clientY,t:performance.now()};}, {passive:true});
-    stage.addEventListener('pointerup', e => {
-      const t=this._touch;this._touch=null;
-      if(!t||t.id!==e.pointerId||Math.hypot(e.clientX-t.x,e.clientY-t.y)>10||performance.now()-t.t>650)return;
-      if(e.target?.closest?.('button')){this._scheduleHide(3000);return;}
-      if(stage.classList.contains('controls-visible'))stage.classList.remove('controls-visible');
-      else this._showControls(true);
-    }, {passive:true});
-    stage.addEventListener('pointercancel',()=>{this._touch=null;});
+    this._zoom = new VideoViewportGesture(this, stage, this._q('.video'), this._q('.gesture-surface'));
     stage.addEventListener('focusin',()=>this._showControls(true));
     stage.addEventListener('focusout',()=>this._scheduleHide(800));
     this._status='点击播放';this._updateStatus();
@@ -382,9 +519,11 @@ class EzvizCameraCard extends HTMLElement {
         if(!this._offscreen){this._resumeIfVisible();this._maybeAutoplay();}
       },{threshold:[0,.03]});this._intersection.observe(this);
     }
+    this._zoom.connect();
     this._maybeAutoplay();
   }
   disconnectedCallback(){
+    this._zoom.disconnect();
     window.removeEventListener('location-changed',this._onRoute);window.removeEventListener('popstate',this._onRoute);
     window.removeEventListener('pagehide',this._onPageHide);
     document.removeEventListener('visibilitychange',this._onVisibility);
@@ -543,6 +682,7 @@ class EzvizCameraCard extends HTMLElement {
   }
   _closeView(){
     clearInterval(this._timer);this._timer=null;
+    this._zoom.reset();
     const media=this._media;this._unbindMedia();
     try{if(media?.webkitPresentationMode&&media.webkitPresentationMode!=='inline')media.webkitSetPresentationMode('inline');}catch(_){}
     try{if(media&&document.pictureInPictureElement===media)void document.exitPictureInPicture().catch(()=>{});}catch(_){}
@@ -552,7 +692,7 @@ class EzvizCameraCard extends HTMLElement {
     this._q('.video')?.replaceChildren();
   }
   _fail(message){this._stop('failure');this._status=message;this._updateStatus();}
-  get playbackDiagnostics(){return {entity:this._config?.entity,playing:this._isPlaying,mode:this._activePlayer,ready:this._ready,first_frame_ms:this._firstFrameMs,recoveries:this._recoveries,audio_recovery_attempts:this._audioRecoveryAttempts||0,audio_recovery_state:this._audioRecoveryState||'idle',rtc_audio_tracks:this._rtcAudioStatus().tracks,rtc_audio_direction:this._rtcAudioStatus().direction,fps:this._fps??null,media_advance:this._mediaAdvance??null,attempts:this._attempts.map(x=>({...x})),resolution:this._media?`${this._media.videoWidth}x${this._media.videoHeight}`:null,rtc_state:this._view?.pc?.connectionState||null,muted:this._media?.muted??null};}
+  get playbackDiagnostics(){return {entity:this._config?.entity,playing:this._isPlaying,mode:this._activePlayer,ready:this._ready,first_frame_ms:this._firstFrameMs,recoveries:this._recoveries,audio_recovery_attempts:this._audioRecoveryAttempts||0,audio_recovery_state:this._audioRecoveryState||'idle',rtc_audio_tracks:this._rtcAudioStatus().tracks,rtc_audio_direction:this._rtcAudioStatus().direction,fps:this._fps??null,media_advance:this._mediaAdvance??null,attempts:this._attempts.map(x=>({...x})),digital_zoom:this._zoom.scale,digital_pan:{x:this._zoom.x,y:this._zoom.y},resolution:this._media?`${this._media.videoWidth}x${this._media.videoHeight}`:null,rtc_state:this._view?.pc?.connectionState||null,muted:this._media?.muted??null};}
   _updateStatus(){
     const stage=this._q('.viewport');if(!stage)return;
     const v=this._findVideo(this._view);
@@ -570,7 +710,7 @@ class EzvizCameraCard extends HTMLElement {
     const message=this._q('.message');const text=this._bindingError||(resume?'点击继续播放':state==='loading'?'正在加载...':state==='error'?String(this._status||'连接失败，请重试'):'');
     if(message.textContent!==text)message.textContent=text;message.hidden=!text;
     this._q('.spinner').hidden=state!=='loading';
-    if(!live)stage.classList.remove('controls-visible');
+    if(!live){stage.classList.remove('controls-visible');this._zoom.cancel();}
   }
   _bindMedia(){
     const v=this._findVideo(this._view);if(v===this._media)return;
@@ -593,6 +733,7 @@ class EzvizCameraCard extends HTMLElement {
     on('webkitpresentationmodechanged',()=>this._syncPresentation());
     on('webkitbeginfullscreen',()=>{this._nativeFull=true;this._syncPresentation();});
     on('webkitendfullscreen',()=>{this._nativeFull=false;this._syncPresentation();});
+    on('resize',()=>this._zoom.clamp());
     on('playing',()=>this._updateStatus());
     on('pause',()=>this._updateStatus());
     this._q('#pip').hidden=!(typeof v.webkitSetPresentationMode==='function'||(document.pictureInPictureEnabled&&typeof v.requestPictureInPicture==='function'));
@@ -651,6 +792,8 @@ class EzvizCameraCard extends HTMLElement {
     if(v&&typeof v.webkitPresentationMode==='string')this._pip=v.webkitPresentationMode==='picture-in-picture'||document.pictureInPictureElement===v;
     const full=this._isFullscreen();
     s.classList.toggle('fullscreen-active',full);this._q('.pip-placeholder').hidden=!this._pip;
+    s.classList.toggle('native-fullscreen',!!(this._nativeFull||v?.webkitDisplayingFullscreen||v?.webkitPresentationMode==='fullscreen'));
+    this._zoom.cancel();this._zoom.clamp();
     s.dataset.pip=this._pip?'active':'inactive';
     const p=this._q('#pip'),f=this._q('#fullscreen');p.title=this._pip?'退出画中画':'画中画';p.setAttribute('aria-label',p.title);p.setAttribute('aria-pressed',String(this._pip));
     f.title=full?'退出全屏':'全屏';f.setAttribute('aria-label',f.title);f.setAttribute('aria-pressed',String(full));
@@ -689,7 +832,7 @@ class EzvizCameraCard extends HTMLElement {
     try{if(v?.webkitPresentationMode&&v.webkitPresentationMode!=='inline')v.webkitSetPresentationMode('inline');else if(v?.webkitDisplayingFullscreen)v.webkitExitFullscreen?.();}catch(_){}
     try{if(v&&document.pictureInPictureElement===v)Promise.resolve(document.exitPictureInPicture()).catch(()=>{});}catch(_){}
     try{if(full&&(this.shadowRoot.fullscreenElement===this._q('.viewport')||document.fullscreenElement===this||document.fullscreenElement===this._q('.viewport')))Promise.resolve(document.exitFullscreen?.()).catch(()=>{});}catch(_){}
-    this._q('.pip-placeholder').hidden=true;this._q('.viewport').classList.remove('fullscreen-active','controls-visible');this._q('.viewport').dataset.pip='inactive';
+    this._q('.pip-placeholder').hidden=true;this._q('.viewport').classList.remove('fullscreen-active','controls-visible','native-fullscreen');this._q('.viewport').dataset.pip='inactive';
     ++this._generation;this._isPlaying=false;this._ready=false;this._closeView();this._releaseLease();this._activePlayer="none";this._status="播放已停止";this._updateStatus();
   }
 }

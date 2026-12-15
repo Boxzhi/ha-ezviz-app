@@ -95,6 +95,14 @@ jobs:
                   assert z.read('ezviz_app/frontend/assets/' + name) == data
           print('PASS product thumbnail hashes and release ZIP inclusion')
           PY
+      - name: Install Chromium test dependencies
+        run: |
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+      - name: Run gesture and player browser regressions
+        run: |
+          python offline_tests/digital_zoom_browser_smoke.py
+          python offline_tests/daily_card_browser_smoke.py
       - name: Commit imported source
         id: source
         shell: bash
