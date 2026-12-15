@@ -83,7 +83,7 @@ def ptz_by_channel(payload, serial):
                 camera.get(k) is None or str(camera[k]) == channel for k in ("channelNo", "localIndex")
             ) and all(camera.get(k) is None or camera[k] == rid for k in ("cameraId", "resourceId")):
                 flags = _flags(camera) if _flags(camera) is not None else flags
-        if flags is None and len(channels) == 1 and len(rows) == 1:
+        if flags is None and len(channels) == 1:
             flags = device_flags
         if flags is not None:
             out[channel] = _directions(flags)

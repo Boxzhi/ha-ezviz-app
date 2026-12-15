@@ -1,4 +1,4 @@
-/* EZVIZ Camera v1.3.9. Independent production player; no test UI. */
+/* EZVIZ Camera v1.4.0. Independent production player; no test UI. */
 function bounded(promise,ms){let timer;return Promise.race([Promise.resolve(promise),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),ms);})]).finally(()=>clearTimeout(timer));}
 function createTransport(){
   if(!customElements.get('ezviz-camera-transport')){
@@ -30,7 +30,7 @@ function createTransport(){
   }
   return document.createElement('ezviz-camera-transport');
 }
-const VERSION = "1.3.9";
+const VERSION = "1.4.0";
 const ICON_PLAY = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M12.1 6.7 C10.2 5.6 9.3 6.9 9.3 9.2 L9.3 22.8 C9.3 25.1 10.2 26.4 12.1 25.3 L25.1 18 C27.7 16.5 27.7 15.5 25.1 14 Z"/></svg>';
 const HTML = `
     <style>
@@ -46,6 +46,29 @@ const HTML = `
       .viewport.live:not([data-pip="active"]):not(.native-fullscreen) .gesture-surface{display:block}
       .viewport.zoomed .gesture-surface{touch-action:none;cursor:grab}
       .viewport.zoomed .gesture-surface:active{cursor:grabbing}
+      /* The floating physical PTZ panel is independent of the digital video layer. */
+      .viewport.ptz-open #controls{visibility:hidden!important;opacity:0!important;pointer-events:none!important}
+      .viewport.ptz-open #shade{opacity:0!important}
+      #ptz-panel{position:absolute;z-index:7;aspect-ratio:1;border-radius:50%;background:rgba(32,38,44,.74);
+        -webkit-backdrop-filter:blur(9px);backdrop-filter:blur(9px);transform:translate(-50%,-50%);
+        touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;
+        box-shadow:0 3px 14px #0003;cursor:grab}
+      #ptz-panel:active{cursor:grabbing}
+      #ptz-sector{position:absolute;inset:0;border-radius:50%;pointer-events:none}
+      .ptz-arrow{position:absolute;width:30%;height:30%;padding:0;border:0;border-radius:50%;display:grid;
+        place-items:center;background:transparent;color:#dce1e6;cursor:pointer;touch-action:none;appearance:none}
+      .ptz-arrow svg{width:38%;height:38%;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;
+        stroke-linejoin:round;pointer-events:none}
+      .ptz-arrow.active{color:#d7ebff}
+      .ptz-arrow:focus-visible{outline:2px solid #d7ebff;outline-offset:-2px}
+      .ptz-arrow[data-direction="UP"]{left:35%;top:0}
+      .ptz-arrow[data-direction="DOWN"]{left:35%;bottom:0}
+      .ptz-arrow[data-direction="LEFT"]{left:0;top:35%}
+      .ptz-arrow[data-direction="RIGHT"]{right:0;top:35%}
+      #ptz-ball{position:absolute;z-index:2;left:50%;top:50%;width:27%;aspect-ratio:1;
+        background:#a7abb0;border-radius:50%;transform:translate(-50%,-50%);touch-action:none;cursor:grab}
+      #ptz-ball.active{background:#c4dcff;box-shadow:0 0 12px #8dbfff99}
+      #ptz-panel[hidden],.ptz-arrow[hidden]{display:none!important}
       /* The same native video remains active below the PiP placeholder. */
       .pip-placeholder{position:absolute;inset:0;z-index:2;display:flex;flex-direction:column;
         align-items:center;justify-content:center;gap:8px;padding:18px;text-align:center;
@@ -155,6 +178,9 @@ const HTML = `
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 9V7a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h7"/><rect x="12" y="12" width="9" height="7" rx="1"/></svg>
       </button>
       <span class="control" id="quality" hidden role="status" aria-label="设备画质"></span>
+      <button class="control" id="ptz" type="button" aria-label="云台控制" title="云台控制" aria-expanded="false" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v12M6 12h12m-8-4 2-2 2 2m-4 8 2 2 2-2M8 10l-2 2 2 2m8-4 2 2-2 2"/></svg>
+      </button>
     </div>
     <div class="cluster">
       <button class="control" id="stop" type="button" aria-label="停止播放" title="停止播放">
@@ -166,6 +192,14 @@ const HTML = `
     </div>
   </div>
   <div id="toast" role="status" aria-live="polite"></div>
+  <div id="ptz-panel" role="group" aria-label="云台控制" hidden>
+    <div id="ptz-sector" aria-hidden="true"></div>
+    <button type="button" class="ptz-arrow" data-direction="UP" aria-label="向上"><svg viewBox="0 0 12 12"><path d="M2 8l4-4 4 4"/></svg></button>
+    <button type="button" class="ptz-arrow" data-direction="DOWN" aria-label="向下"><svg viewBox="0 0 12 12"><path d="M2 4l4 4 4-4"/></svg></button>
+    <button type="button" class="ptz-arrow" data-direction="LEFT" aria-label="向左"><svg viewBox="0 0 12 12"><path d="M8 2L4 6l4 4"/></svg></button>
+    <button type="button" class="ptz-arrow" data-direction="RIGHT" aria-label="向右"><svg viewBox="0 0 12 12"><path d="M4 2l4 4-4 4"/></svg></button>
+    <div id="ptz-ball" aria-label="云台摇杆"></div>
+  </div>
 
 <div class="identity" hidden>
           <img class="identity-image" alt="" decoding="async" draggable="false" referrerpolicy="no-referrer" hidden>
@@ -331,9 +365,188 @@ class VideoViewportGesture {
     this.clearTap();this.tap={p,at:now};
     this.tapTimer=setTimeout(()=>{
       this.tap=null;this.tapTimer=null;if(!this.active())return;
+      if(this.card._ptz?.opened){this.card._ptz.close();return;}
       if(this.stage.classList.contains('controls-visible'))this.stage.classList.remove('controls-visible');
       else this.card._showControls(true);
     },300);
+  }
+}
+
+const PTZ_VECTORS={UP:[0,-1],DOWN:[0,1],LEFT:[-1,0],RIGHT:[1,0]};
+const PTZ_ANGLES={UP:0,RIGHT:90,DOWN:180,LEFT:270};
+class PtzOverlay {
+  constructor(card,stage,surface){
+    this.card=card;this.stage=stage;this.surface=surface;this.panel=card._q('#ptz-panel');
+    this.ball=card._q('#ptz-ball');this.sector=card._q('#ptz-sector');this.button=card._q('#ptz');
+    this.arrows=[...this.panel.querySelectorAll('.ptz-arrow')];
+    this.allowed=new Set();this.positions=new Map();this.opened=false;this.gesture=null;this.tx=null;
+    this.onResize=()=>{if(this.opened)this.place();};this.onBlur=()=>this.close();
+    this.button.addEventListener('click',()=>this.open());
+    this.panel.addEventListener('pointerdown',e=>this.down(e));
+    this.panel.addEventListener('pointermove',e=>this.move(e));
+    for(const name of ['pointerup','pointercancel','lostpointercapture'])this.panel.addEventListener(name,e=>{
+      if(this.gesture?.id===e.pointerId)this.finish();
+    });
+    this.panel.addEventListener('contextmenu',e=>e.preventDefault());
+    this.panel.addEventListener('keydown',e=>{
+      if(e.key==='Escape'){e.preventDefault();this.close();return;}
+      const b=e.target.closest?.('.ptz-arrow');
+      if(!b||![' ','Enter'].includes(e.key))return;
+      e.preventDefault();if(e.repeat||this.gesture||this.tx)return;
+      this.gesture={kind:'arrow',id:'keyboard'};
+      this.arrow(b.dataset.direction);
+    });
+    this.panel.addEventListener('keyup',e=>{
+      if(this.gesture?.id==='keyboard'&&[' ','Enter'].includes(e.key)){e.preventDefault();this.finish();}
+    });
+    this.panel.addEventListener('focusout',e=>{if(this.gesture?.id==='keyboard')this.finish();});
+    // Accessible programmatic click. Pointer presses are handled above.
+    this.panel.addEventListener('click',e=>{
+      const b=e.target.closest?.('.ptz-arrow');
+      if(e.detail===0&&b&&!this.gesture&&!this.tx&&this.opened){this.arrow(b.dataset.direction);this.finish();}
+    });
+    surface.addEventListener('click',e=>{
+      if(!this.opened||e.sourceCapabilities?.firesTouchEvents||performance.now()-card._zoom.lastTouch<700||
+         performance.now()<card._zoom.suppressDoubleUntil)return;
+      this.close();
+    });
+  }
+  connect(){
+    if(typeof ResizeObserver==='function'&&!this.observer){this.observer=new ResizeObserver(this.onResize);this.observer.observe(this.stage);}
+    window.addEventListener('resize',this.onResize);window.addEventListener('blur',this.onBlur);
+  }
+  disconnect(){this.close();this.observer?.disconnect();this.observer=null;window.removeEventListener('resize',this.onResize);window.removeEventListener('blur',this.onBlur);}
+  update(live){
+    const a=this.card._hass?.states?.[this.card._config?.entity]?.attributes||{};
+    const raw=a.ezviz_app_integration_version===VERSION?a.ezviz_app_ptz_directions:null;
+    const allowed=new Set(Array.isArray(raw)?raw.filter(d=>Object.hasOwn(PTZ_VECTORS,d)):[]);
+    const changed=[...allowed].sort().join(',')!==[...this.allowed].sort().join(',');
+    this.allowed=allowed;
+    if(changed){
+      for(const b of this.arrows)b.hidden=!allowed.has(b.dataset.direction);
+      if(this.opened)this.close();
+    }
+    const available=allowed.size>0&&!this.card._pip&&!this.stage.classList.contains('native-fullscreen');
+    this.button.hidden=!available;
+    if(this.opened&&(!available||!live))this.close();
+  }
+  open(){
+    if(this.opened||!this.allowed.size||!this.stage.classList.contains('live')||this.card._pip||this.stage.classList.contains('native-fullscreen'))return;
+    this.card._zoom.cancel();clearTimeout(this.card._hideTimer);
+    this.opened=true;this.entity=this.card._config.entity;this.panel.hidden=false;
+    this.button.setAttribute('aria-expanded','true');this.button.blur();
+    this.stage.classList.remove('controls-visible');this.stage.classList.add('ptz-open');this.place();
+  }
+  close(){
+    this.finish();
+    if(!this.opened)return;
+    this.opened=false;this.panel.hidden=true;this.button.setAttribute('aria-expanded','false');
+    this.stage.classList.remove('ptz-open','controls-visible');
+    this.entity=null;
+  }
+  place(){
+    if(!this.opened)return;
+    const r=this.stage.getBoundingClientRect();
+    if(r.width<=0||r.height<=0)return;
+    const size=Math.max(1,Math.min(148,Math.max(112,r.width*.29),r.width-8,r.height-8));
+    this.panel.style.width=size+'px';
+    const p=this.positions.get(this.entity)||[.76,.56],rad=size/2+4;
+    const x=Math.max(rad,Math.min(r.width-rad,p[0]*r.width));
+    const y=Math.max(rad,Math.min(r.height-rad,p[1]*r.height));
+    this.panel.style.left=x+'px';this.panel.style.top=y+'px';
+  }
+  paint(x,y,d,animate=false){
+    this.ball.style.transition=animate?'transform .16s ease-out,background .16s':'none';
+    this.ball.style.transform='translate(calc(-50% + '+x+'px),calc(-50% + '+y+'px))';
+    this.ball.classList.toggle('active',!!d);
+    this.sector.style.background=d?'conic-gradient(from '+(PTZ_ANGLES[d]-35)+'deg,#9ec7ff88,#a2caff33 70deg,transparent 70deg)':'none';
+    for(const b of this.arrows)b.classList.toggle('active',b.dataset.direction===d);
+  }
+  arrow(d){
+    if(!this.allowed.has(d))return;
+    const v=PTZ_VECTORS[d],dist=this.panel.offsetWidth*.28;
+    this.paint(v[0]*dist,v[1]*dist,d);this.intent(d);
+  }
+  down(e){
+    if(!this.opened||this.gesture||e.button!==0)return;
+    const r=this.panel.getBoundingClientRect(),b=e.target.closest?.('.ptz-arrow');
+    const kind=b?'arrow':e.target===this.ball?'ball':'panel';
+    if(kind!=='panel'&&this.tx)return;
+    this.gesture={id:e.pointerId,kind,dx:e.clientX-r.left-r.width/2,dy:e.clientY-r.top-r.height/2,direction:null};
+    try{this.panel.setPointerCapture(e.pointerId);}catch(_){}
+    if(b)this.arrow(b.dataset.direction);
+    e.preventDefault();e.stopPropagation();
+  }
+  move(e){
+    const g=this.gesture;
+    if(!g||g.id!==e.pointerId||g.kind==='arrow')return;
+    const r=this.panel.getBoundingClientRect(),s=this.stage.getBoundingClientRect();
+    if(g.kind==='panel'){
+      const rad=r.width/2+4,x=Math.max(rad,Math.min(s.width-rad,e.clientX-s.left-g.dx));
+      const y=Math.max(rad,Math.min(s.height-rad,e.clientY-s.top-g.dy));
+      this.positions.set(this.entity,[x/s.width,y/s.height]);this.place();return;
+    }
+    const x=e.clientX-r.left-r.width/2-g.dx,y=e.clientY-r.top-r.height/2-g.dy;
+    const len=Math.hypot(x,y),f=Math.min(1,r.width*.33/Math.max(1,len));
+    let d=null;
+    if(len>=Math.max(8,r.width*.075)){
+      d=Math.abs(x)>Math.abs(y)?(x>0?'RIGHT':'LEFT'):(y>0?'DOWN':'UP');
+      // Hysteresis around the diagonal: do not bounce between two axes.
+      if(g.direction&&d!==g.direction){
+        const old=PTZ_VECTORS[g.direction],next=PTZ_VECTORS[d];
+        const oldProjection=x*old[0]+y*old[1],newProjection=x*next[0]+y*next[1];
+        if(oldProjection>0&&newProjection<oldProjection*1.25)d=g.direction;
+      }
+      if(!this.allowed.has(d))d=null;
+    }
+    g.direction=d;this.paint(x*f,y*f,d);this.intent(d);
+  }
+  intent(d){
+    if(d&&!this.allowed.has(d))return;
+    let t=this.tx;
+    if(!t&&d){
+      const viewer=crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
+      t=this.tx={entity:this.entity,hass:this.card._hass,viewer,desired:null,sent:null,running:false,ended:false,timer:null};
+      // The server has its own independent watchdog; UI also stops at 5 s.
+      t.timer=setTimeout(()=>{if(this.tx===t){this.finish();this.card._toast('已达到单次云台控制时限');}},5000);
+    }
+    if(!t)return;
+    if(t.ended&&d)return;
+    t.desired=d;void this.pump(t);
+  }
+  async ws(t,d){
+    return await bounded(t.hass.callWS({type:'ezviz_app/ptz',entity_id:t.entity,viewer:t.viewer,direction:d||'STOP'}),16000);
+  }
+  async pump(t){
+    if(t.running)return;t.running=true;
+    try{
+      while(t.desired!==t.sent){
+        const d=t.desired;
+        const response=await this.ws(t,d);
+        if(response?.state!==(d?'moving':'idle'))throw Error('ptz_unconfirmed');
+        t.sent=d;
+      }
+    }catch(err){
+      // START may have been applied even when the reply is lost. Always ask
+      // the same server-side owner to STOP; another owner's motion is untouched.
+      t.ended=true;t.desired=null;
+      this.card._toast('云台控制失败，请检查设备是否已停止');
+      if(this.tx===t){this.releaseGesture();this.paint(0,0,null,true);}
+      try{await this.ws(t,null);}catch(_){}
+      t.sent=null;
+    }finally{
+      t.running=false;
+      if(t.ended&&t.desired===null&&t.sent===null){clearTimeout(t.timer);if(this.tx===t)this.tx=null;}
+    }
+  }
+  releaseGesture(){
+    const id=this.gesture?.id;this.gesture=null;
+    try{if(typeof id==='number'&&this.panel.hasPointerCapture(id))this.panel.releasePointerCapture(id);}catch(_){}
+  }
+  finish(){
+    this.releaseGesture();this.paint(0,0,null,true);
+    const t=this.tx;if(!t)return;
+    clearTimeout(t.timer);t.ended=true;t.desired=null;void this.pump(t);
   }
 }
 
@@ -364,6 +577,7 @@ class EzvizCameraCard extends HTMLElement {
     };
     this._onVisibility = () => {
       if (document.hidden) {
+        this._ptz.close();
         if (this._mobile && this._isPlaying && !this._isPresented()) this._suspend();
       } else {
         this._lastAdvance=performance.now();
@@ -385,6 +599,7 @@ class EzvizCameraCard extends HTMLElement {
     stage.addEventListener('pointerenter', e => {if(e.pointerType==='mouse')this._showControls(false);});
     stage.addEventListener('pointerleave', e => {if(e.pointerType==='mouse')this._scheduleHide(800);});
     this._zoom = new VideoViewportGesture(this, stage, this._q('.video'), this._q('.gesture-surface'));
+    this._ptz = new PtzOverlay(this,stage,this._q('.gesture-surface'));
     stage.addEventListener('focusin',()=>this._showControls(true));
     stage.addEventListener('focusout',()=>this._scheduleHide(800));
     this._status='点击播放';this._updateStatus();
@@ -519,11 +734,11 @@ class EzvizCameraCard extends HTMLElement {
         if(!this._offscreen){this._resumeIfVisible();this._maybeAutoplay();}
       },{threshold:[0,.03]});this._intersection.observe(this);
     }
-    this._zoom.connect();
+    this._zoom.connect();this._ptz.connect();
     this._maybeAutoplay();
   }
   disconnectedCallback(){
-    this._zoom.disconnect();
+    this._ptz.disconnect();this._zoom.disconnect();
     window.removeEventListener('location-changed',this._onRoute);window.removeEventListener('popstate',this._onRoute);
     window.removeEventListener('pagehide',this._onPageHide);
     document.removeEventListener('visibilitychange',this._onVisibility);
@@ -682,7 +897,7 @@ class EzvizCameraCard extends HTMLElement {
   }
   _closeView(){
     clearInterval(this._timer);this._timer=null;
-    this._zoom.reset();
+    this._ptz.close();this._zoom.reset();
     const media=this._media;this._unbindMedia();
     try{if(media?.webkitPresentationMode&&media.webkitPresentationMode!=='inline')media.webkitSetPresentationMode('inline');}catch(_){}
     try{if(media&&document.pictureInPictureElement===media)void document.exitPictureInPicture().catch(()=>{});}catch(_){}
@@ -692,7 +907,7 @@ class EzvizCameraCard extends HTMLElement {
     this._q('.video')?.replaceChildren();
   }
   _fail(message){this._stop('failure');this._status=message;this._updateStatus();}
-  get playbackDiagnostics(){return {entity:this._config?.entity,playing:this._isPlaying,mode:this._activePlayer,ready:this._ready,first_frame_ms:this._firstFrameMs,recoveries:this._recoveries,audio_recovery_attempts:this._audioRecoveryAttempts||0,audio_recovery_state:this._audioRecoveryState||'idle',rtc_audio_tracks:this._rtcAudioStatus().tracks,rtc_audio_direction:this._rtcAudioStatus().direction,fps:this._fps??null,media_advance:this._mediaAdvance??null,attempts:this._attempts.map(x=>({...x})),digital_zoom:this._zoom.scale,digital_pan:{x:this._zoom.x,y:this._zoom.y},resolution:this._media?`${this._media.videoWidth}x${this._media.videoHeight}`:null,rtc_state:this._view?.pc?.connectionState||null,muted:this._media?.muted??null};}
+  get playbackDiagnostics(){return {entity:this._config?.entity,playing:this._isPlaying,mode:this._activePlayer,ready:this._ready,first_frame_ms:this._firstFrameMs,recoveries:this._recoveries,audio_recovery_attempts:this._audioRecoveryAttempts||0,audio_recovery_state:this._audioRecoveryState||'idle',rtc_audio_tracks:this._rtcAudioStatus().tracks,rtc_audio_direction:this._rtcAudioStatus().direction,fps:this._fps??null,media_advance:this._mediaAdvance??null,attempts:this._attempts.map(x=>({...x})),ptz_open:this._ptz.opened,ptz_directions:[...this._ptz.allowed],digital_zoom:this._zoom.scale,digital_pan:{x:this._zoom.x,y:this._zoom.y},resolution:this._media?`${this._media.videoWidth}x${this._media.videoHeight}`:null,rtc_state:this._view?.pc?.connectionState||null,muted:this._media?.muted??null};}
   _updateStatus(){
     const stage=this._q('.viewport');if(!stage)return;
     const v=this._findVideo(this._view);
@@ -711,6 +926,7 @@ class EzvizCameraCard extends HTMLElement {
     if(message.textContent!==text)message.textContent=text;message.hidden=!text;
     this._q('.spinner').hidden=state!=='loading';
     if(!live){stage.classList.remove('controls-visible');this._zoom.cancel();}
+    this._ptz.update(live);
   }
   _bindMedia(){
     const v=this._findVideo(this._view);if(v===this._media)return;
@@ -772,7 +988,7 @@ class EzvizCameraCard extends HTMLElement {
   }
   _scheduleHide(ms=3000){clearTimeout(this._hideTimer);this._hideTimer=setTimeout(()=>{
     if(!this._q('#controls:focus-within'))this._q('.viewport').classList.remove('controls-visible');},ms);}
-  _showControls(touch){const s=this._q('.viewport');if(!s.classList.contains('live'))return;s.classList.add('controls-visible');clearTimeout(this._hideTimer);if(touch)this._scheduleHide(3000);}
+  _showControls(touch){const s=this._q('.viewport');if(!s.classList.contains('live')||this._ptz.opened)return;s.classList.add('controls-visible');clearTimeout(this._hideTimer);if(touch)this._scheduleHide(3000);}
   _toast(text){const t=this._q('#toast');t.textContent=text;t.classList.add('on');clearTimeout(this._toastTimer);this._toastTimer=setTimeout(()=>t.classList.remove('on'),2300);}
   _screenshot(){
     const v=this._media;if(!v||v.readyState<2||!v.videoWidth)return;
@@ -793,7 +1009,7 @@ class EzvizCameraCard extends HTMLElement {
     const full=this._isFullscreen();
     s.classList.toggle('fullscreen-active',full);this._q('.pip-placeholder').hidden=!this._pip;
     s.classList.toggle('native-fullscreen',!!(this._nativeFull||v?.webkitDisplayingFullscreen||v?.webkitPresentationMode==='fullscreen'));
-    this._zoom.cancel();this._zoom.clamp();
+    this._ptz.close();this._zoom.cancel();this._zoom.clamp();
     s.dataset.pip=this._pip?'active':'inactive';
     const p=this._q('#pip'),f=this._q('#fullscreen');p.title=this._pip?'退出画中画':'画中画';p.setAttribute('aria-label',p.title);p.setAttribute('aria-pressed',String(this._pip));
     f.title=full?'退出全屏':'全屏';f.setAttribute('aria-label',f.title);f.setAttribute('aria-pressed',String(full));

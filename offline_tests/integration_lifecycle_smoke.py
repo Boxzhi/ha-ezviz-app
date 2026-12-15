@@ -41,6 +41,16 @@ async def main():
     sessions=list(hass.data[m.DOMAIN].values());assert len(sessions)==3
     s1,s2,s3=sessions;assert s1.entry.data['token'] is s2.entry.data['token'] is a.data['token'];assert s1.capability!=s2.capability
     s1.camera_entity=types.SimpleNamespace(entity_id='camera.a')
+    class Controller:
+        def __init__(self):self.calls=[]
+        async def request(self,owner,d):self.calls.append((owner,d));return "idle" if d=="STOP" else "moving"
+        async def close(self):return True
+    s1.ptz=Controller()
+    pmsg={'id':2,'entity_id':'camera.a','viewer':'viewer-1111111111111','direction':'RIGHT'}
+    conn=Conn(False);await m._ptz(hass,conn,pmsg);assert conn.out[1][1]=='unauthorized' and not s1.ptz.calls
+    conn=Conn(True);await m._ptz(hass,conn,pmsg);assert conn.out[0]=='result' and s1.ptz.calls[-1][1]=='RIGHT'
+    conn=Conn(False);await m._ptz(hass,conn,{**pmsg,'direction':'STOP'});assert conn.out[0]=='result'
+    conn=Conn(True);await m._ptz(hass,conn,{**pmsg,'entity_id':'camera.foreign'});assert conn.out[1][1]=='not_supported'
     msg={'id':1,'entity_id':'camera.a','mode':'webrtc','hevc':True,'viewer':'viewer-1111111111111'}
     conn=Conn(False);await m._prepare_playback(hass,conn,msg);assert conn.out[1][1]=='unauthorized'
     conn=Conn(True);await m._prepare_playback(hass,conn,{**msg,'entity_id':'camera.foreign'});assert conn.out[1][1]=='not_found'
