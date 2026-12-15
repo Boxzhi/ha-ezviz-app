@@ -109,7 +109,9 @@ class Go2rtcBridge:
 
     async def _serve(self, request, view):
         owner = request.match_info["entry_id"]
-        if not self._active(owner):
+        session = self.hass.data.get(DOMAIN, {}).get(owner)
+        if (not self._active(owner) or session is None or getattr(session, "quality_switching", False)
+                or request.query.get("slot", "0") != str(getattr(session, "quality_revision", 0) % 2)):
             raise web.HTTPNotFound
         tasks = self._media_tasks.setdefault(owner, set())
         if len(tasks) >= MAX_MEDIA_OUTPUTS_PER_CAMERA:
@@ -213,7 +215,7 @@ class Go2rtcBridge:
                 suffix = "_h264" if compatible else ""
                 name = f"ezviz_app_{digest}_{self._nonce}{suffix}"
                 path = "compatible" if compatible else "native"
-                source = f"http://127.0.0.1:{self._port}/{path}/{owner}?" + urlencode({"auth": session.capability})
+                source = f"http://127.0.0.1:{self._port}/{path}/{owner}?" + urlencode({"auth": session.capability, **({"slot": "1"} if revision % 2 else {})})
                 await self._register(streams, name, source, owner)
                 if mode == "webrtc":
                     # Pull the already registered source over go2rtc's own local
@@ -221,6 +223,8 @@ class Go2rtcBridge:
                     alias = name + "_rtc"
                     await self._register(streams, alias, f"ffmpeg:{name}#video=copy#audio=opus#timeout=35", owner)
                     name = alias
+                if getattr(session, "quality_switching", False):
+                    raise BridgeError("camera_unavailable")
                 self._leases[key] = time.monotonic() + LEASE_SECONDS
                 return {"stream": name, "mode": mode, "compatible": compatible, "quality_revision": revision}
             except BridgeError:

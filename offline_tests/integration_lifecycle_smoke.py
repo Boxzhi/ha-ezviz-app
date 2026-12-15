@@ -51,6 +51,8 @@ async def main():
     conn=Conn(True);await m._ptz(hass,conn,pmsg);assert conn.out[0]=='result' and s1.ptz.calls[-1][1]=='RIGHT'
     conn=Conn(False);await m._ptz(hass,conn,{**pmsg,'direction':'STOP'});assert conn.out[0]=='result'
     conn=Conn(True);await m._ptz(hass,conn,{**pmsg,'entity_id':'camera.foreign'});assert conn.out[1][1]=='not_supported'
+    conn=Conn(False);await m._quality(hass,conn,{'id':3,'entity_id':'camera.a','video_level':3});assert conn.out[1][1]=='unauthorized'
+    conn=Conn(True);await m._quality(hass,conn,{'id':3,'entity_id':'camera.foreign'});assert conn.out[1][1]=='not_found'
     msg={'id':1,'entity_id':'camera.a','mode':'webrtc','hevc':True,'viewer':'viewer-1111111111111'}
     conn=Conn(False);await m._prepare_playback(hass,conn,msg);assert conn.out[1][1]=='unauthorized'
     conn=Conn(True);await m._prepare_playback(hass,conn,{**msg,'entity_id':'camera.foreign'});assert conn.out[1][1]=='not_found'

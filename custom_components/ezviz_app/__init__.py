@@ -141,6 +141,7 @@ def _quality_public(session, result):
 async def _quality_run(hass, session, target):
     async with session.quality_lock:
         if session._closing:
+            session.quality_switching = False
             return {"status": "unavailable", "snapshot": None, "revision": session.quality_revision}
         session.quality_switching = target is not None
         try:
@@ -153,7 +154,7 @@ async def _quality_run(hass, session, target):
                 (result["status"] == "unchanged" and (active.get("current_video_level") != target or
                  mapped_stream(snap, target) != session.vtm_stream_index)) or
                 result.get("attempted")):
-                if not session._closing:
+                if not session._closing and hass.data[DOMAIN].get(session.entry.entry_id) is session:
                     await hass.data[BRIDGE_KEY].reset_quality(session)
                     session.quality_revision += 1
                     # Do not describe the old video as the new quality. Native
@@ -188,10 +189,11 @@ async def _quality(hass, connection, msg):
     if target is not None and (type(target) is not int or not 0 <= target <= 9):
         connection.send_error(msg["id"], "invalid_format", "Invalid quality level")
         return
-    if session.quality_lock.locked():
+    if session.quality_lock.locked() or session.quality_switching:
         connection.send_error(msg["id"], "busy", "Camera quality operation in progress")
         return
     # Keep an in-flight write/readback/cleanup alive if the WS client leaves.
+    session.quality_switching = target is not None
     task = hass.async_create_background_task(_quality_run(hass, session, target), "EZVIZ quality transaction")
     try:
         result = await asyncio.shield(task)
@@ -220,7 +222,8 @@ async def async_setup(hass, config):
         for session in sessions:
             if getattr(session, "ptz", None):
                 await session.ptz.close()
-            await session.close()
+            async with session.quality_lock:
+                await session.close()
         await bridge.close()
     hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, shutdown)
 
@@ -324,6 +327,7 @@ async def async_unload_entry(hass, entry):
         hass.data[DOMAIN].pop(owner, None)
         if getattr(session, "ptz", None):
             await session.ptz.close()
-        await session.close()
+        async with session.quality_lock:
+            await session.close()
         await hass.data[BRIDGE_KEY].revoke(owner)
     return True

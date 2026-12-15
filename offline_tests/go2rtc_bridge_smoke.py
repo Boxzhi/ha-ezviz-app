@@ -33,7 +33,7 @@ async def main():
                     await asyncio.sleep(.002);yield item
             s.frames=frames
             result=await bridge.prepare(s,mode='webrtc',hevc=hevc_ok,viewer=v1)
-            assert set(result)=={'stream','mode','compatible'} and s.capability not in str(result)
+            assert set(result)=={'stream','mode','compatible','quality_revision'} and s.capability not in str(result)
             alias=result['stream'];native=alias.removesuffix('_rtc');source=streams[native]['producers'][0]['url']
             assert streams[alias]['producers'][0]['url']==f'ffmpeg:{native}#video=copy#audio=opus#timeout=35'
             other=await bridge.prepare(s,mode='mse',hevc=hevc_ok,viewer=v2);assert other['stream']==native

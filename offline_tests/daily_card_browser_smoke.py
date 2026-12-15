@@ -84,7 +84,45 @@ with sync_playwright() as pw:
     assert page.evaluate("a._q('#quality').textContent==='画质'&&!a._q('#quality').hidden")
     page.evaluate("h.states['sensor.a'].state='idle';a.hass=h")
     assert page.evaluate("a._q('#quality').textContent==='极清'&&!a._q('#quality').hidden")
-    page.evaluate("h.states['sensor.a'].attributes.ezviz_app_camera_quality_options=[];a.hass=h")
+    # New menu uses actual device options, with anchor center invariant at all widths.
+    page.evaluate("""() => {
+      const old=h.callWS.bind(h);
+      window.qualityCalls=[];window.qRevision=0;
+      h.states['camera.a'].attributes.ezviz_app_quality_revision=0;
+      h.states['camera.b'].attributes.ezviz_app_quality_revision=0;
+      a._qualityRevision=0;b._qualityRevision=0;
+      h.callWS=m=>{
+        if(m.type!=='ezviz_app/quality')return old(m);
+        qualityCalls.push({...m});
+        const snapshot={state:'available',current_video_level:m.video_level??4,quality_options:
+          [{video_level:1,name:'均衡',stream_type:2},{video_level:2,name:'高清',stream_type:1},
+           {video_level:3,name:'超清',stream_type:1},{video_level:4,name:'极清',stream_type:1}]};
+        if(m.video_level===3){
+          qRevision++;h.states['camera.a'].attributes.ezviz_app_quality_revision=qRevision;
+          Object.assign(h.states['sensor.a'].attributes,{ezviz_app_camera_current_video_level:3,ezviz_app_camera_quality_options:snapshot.quality_options});
+          a.hass=h;
+          return Promise.resolve({status:'changed',snapshot,revision:qRevision});
+        }
+        return Promise.resolve({status:m.video_level===4?'unchanged':'read',snapshot,revision:qRevision});
+      };
+      window.centered=()=>{const b=a._q('#quality').getBoundingClientRect(),m=a._q('#quality-menu').getBoundingClientRect();return Math.abs((b.left+b.right-m.left-m.right)/2)<.75};
+      a._showControls(false);a._q('#quality').click();
+    }""")
+    page.wait_for_function("a._q('#quality-menu').querySelectorAll('button').length===4")
+    assert page.evaluate("centered()&&a._q('#quality-menu').querySelector('[aria-checked=true]').textContent==='极清'")
+    for width in [320,600,420]:
+        page.evaluate("w=>a.style.width=w+'px'",width)
+        assert page.evaluate("centered()")
+    page.evaluate("a._q('#quality-menu').querySelector('[data-level=\"4\"]').click()")
+    page.wait_for_function("!a._qualityBusy")
+    assert page.evaluate("a._ready&&qualityCalls.length===2&&!a._qualityOpen")
+    page.evaluate("a._showControls(false);a._q('#quality').click()")
+    page.wait_for_function("a._q('#quality-menu').querySelectorAll('button').length===4")
+    page.evaluate("a._q('#quality-menu').querySelector('[data-level=\"3\"]').click()")
+    page.wait_for_function("!a._qualityBusy&&a._ready&&a._qualityRevision===1",timeout=12000)
+    assert page.evaluate("a._activePlayer==='webrtc'&&a._media.muted&&b._ready&&b._qualityRevision===0&&a._q('#quality').textContent==='超清'")
+    # Account-independent camera B remains playing. Reset log for legacy assertion.
+    page.evaluate("closedStreams.length=0;h.states['sensor.a'].attributes.ezviz_app_camera_quality_options=[];a.hass=h")
     assert page.evaluate("a._q('#quality').textContent==='画质'&&!a._q('#quality').hidden")
     page.evaluate("a._showControls(true);a._toggleSound()")
     assert page.evaluate("!a._media.muted&&b._media.muted&&a._q('#sound').getAttribute('aria-pressed')==='true'")

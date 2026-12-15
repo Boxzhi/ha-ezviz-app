@@ -87,6 +87,7 @@ jobs:
           node --check custom_components/ezviz_app/frontend/ezviz-camera-card.js
           python offline_tests/metadata_fields_smoke.py
           python offline_tests/ptz_state_smoke.py
+          python offline_tests/quality_metadata_probe_smoke.py
           python - <<'PY'
           from pathlib import Path
           import hashlib, zipfile
@@ -110,6 +111,7 @@ jobs:
       - name: Run gesture and player browser regressions
         run: |
           python offline_tests/integration_lifecycle_smoke.py
+          python offline_tests/quality_control_smoke.py
           python offline_tests/ptz_card_browser_smoke.py
           python offline_tests/presentation_browser_smoke.py
           python offline_tests/digital_zoom_browser_smoke.py
