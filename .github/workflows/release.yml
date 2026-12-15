@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - custom_components/ezviz_app/manifest.json
+      - ezviz-app-source-v1.3.7.zip
   workflow_dispatch:
 permissions:
   contents: write
@@ -22,6 +23,28 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Import verified initial source archive
+        shell: bash
+        run: |
+          if [ ! -f ezviz-app-source-v1.3.7.zip ]; then
+            echo "No import archive; using checked-out source."
+            exit 0
+          fi
+          echo 'd5814dbfc17052641094d60bb03acdcb9c02be0155c189a695d50cd4261e48d3  ezviz-app-source-v1.3.7.zip' | sha256sum -c -
+          python - <<'PY'
+          import pathlib, zipfile, stat
+          roots = {'custom_components', 'offline_tests', 'examples'}
+          files = {'.gitignore', 'README.md', 'CHANGELOG.md', 'THIRD_PARTY_NOTICES.md', 'hacs.json'}
+          with zipfile.ZipFile('ezviz-app-source-v1.3.7.zip') as z:
+              assert z.testzip() is None
+              for f in z.infolist():
+                  p = pathlib.PurePosixPath(f.filename)
+                  assert not p.is_absolute() and '..' not in p.parts
+                  assert p.parts[0] in roots or f.filename in files
+                  assert not stat.S_ISLNK(f.external_attr >> 16)
+                  assert not f.is_dir()
+              z.extractall('.')
+          PY
       - name: Validate source and build installation ZIP
         id: build
         shell: bash
@@ -55,15 +78,29 @@ jobs:
               f.write(f'tag=v{v}\n')
           PY
           node --check custom_components/ezviz_app/frontend/ezviz-camera-card.js
+      - name: Commit imported source
+        id: source
+        shell: bash
+        run: |
+          if [ -f ezviz-app-source-v1.3.7.zip ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git rm -- ezviz-app-source-v1.3.7.zip
+            git add -- custom_components offline_tests examples .gitignore README.md CHANGELOG.md THIRD_PARTY_NOTICES.md hacs.json
+            git commit -m "Import verified EZVIZ App v1.3.7 source"
+            git push origin HEAD:main
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Publish official release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.build.outputs.tag }}
+          RELEASE_SHA: ${{ steps.source.outputs.sha }}
         shell: bash
         run: |
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "$TAG already exists; not replacing it."
             exit 0
           fi
-          gh release create "$TAG" ezviz_app.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "EZVIZ App $TAG" --generate-notes --latest
+          gh release create "$TAG" ezviz_app.zip --repo "$GITHUB_REPOSITORY" --target "$RELEASE_SHA" --title "EZVIZ App $TAG" --generate-notes --latest
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,tagName,isDraft,isPrerelease,assets
