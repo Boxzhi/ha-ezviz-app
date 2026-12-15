@@ -19,6 +19,7 @@ with sync_playwright() as pw:
         c._media={videoWidth:1280,videoHeight:720};
         c._q('.viewport').classList.add('live');
         c._q('.viewport').dataset.state='live';
+        c._q('.overlay').hidden=true;
       }
       window.z=a._zoom;
     }""")

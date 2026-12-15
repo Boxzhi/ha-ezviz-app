@@ -259,7 +259,7 @@ class VideoViewportGesture {
     try{if(id!=null&&this.surface.hasPointerCapture(id))this.surface.releasePointerCapture(id);}catch(_){}
     this.clearTap();
   }
-  reset(){this.cancel();this.set(1);}
+  reset(){this.cancel();this.suppressDoubleUntil=0;this.set(1);}
   wheel(e){
     if(!this.active()||!e.deltaY)return;
     if(this.scale===1&&e.deltaY>0&&!e.ctrlKey)return; // allow scroll down at original size

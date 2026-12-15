@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths:
       - custom_components/ezviz_app/manifest.json
+      - custom_components/ezviz_app/frontend/ezviz-camera-card.js
+      - offline_tests/digital_zoom_browser_smoke.py
+      - .github/workflows/release.yml
       - ezviz-app-source-v1.3.7.zip
   workflow_dispatch:
 permissions:
