@@ -1,4 +1,4 @@
-/* EZVIZ Camera v1.4.3. Independent production player; no test UI. */
+/* EZVIZ Camera v1.4.4. Independent production player; no test UI. */
 function bounded(promise,ms){let timer;return Promise.race([Promise.resolve(promise),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),ms);})]).finally(()=>clearTimeout(timer));}
 function createTransport(){
   if(!customElements.get('ezviz-camera-transport')){
@@ -30,7 +30,9 @@ function createTransport(){
   }
   return document.createElement('ezviz-camera-transport');
 }
-const VERSION = "1.4.3";
+const VERSION = "1.4.4";
+// Page-lifetime device capabilities, never current playback state or credentials.
+const DEVICE_QUALITY_CACHE = new Map();
 const ICON_PLAY = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M12.1 6.7 C10.2 5.6 9.3 6.9 9.3 9.2 L9.3 22.8 C9.3 25.1 10.2 26.4 12.1 25.3 L25.1 18 C27.7 16.5 27.7 15.5 25.1 14 Z"/></svg>';
 const HTML = `
     <style>
@@ -824,9 +826,7 @@ class EzvizCameraCard extends HTMLElement {
     if(!this._config||!this._hass||!this.isConnected)return;
     const a=this._hass.states?.[this._config.entity]?.attributes||{};
     if(a.ezviz_app_integration_version!==VERSION){this._status='前后端版本不一致，请更新集成并刷新页面';this._updateStatus();return;}
-    if(!this._qualityCycle||this._qualityCycle.entity!==this._config.entity){
-      this._qualityCycle={entity:this._config.entity,baseline:this._diag?.attributes?.ezviz_app_camera_quality_observed_at_utc??null,snapshot:null,pending:null,observed:null};
-    }
+    this._ensureQualityCycle();
     this._routeAtStart=location.pathname;this._soundMuted=typeof resumeMuted==='boolean'?resumeMuted:this._config.muted!==false;
     this._leaseId=crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
     this._leaseEntity=this._config.entity;this._leaseActive=false;this._keepaliveAt=0;
@@ -1038,6 +1038,41 @@ class EzvizCameraCard extends HTMLElement {
     this._captureQuality();
     if(badge.disabled!==this._qualityBusy)badge.disabled=this._qualityBusy;
   }
+  _qualityDeviceKey(){
+    const entity=this._config?.entity,a=this._hass?.states?.[entity]?.attributes||{};
+    const serial=a.ezviz_app_device_serial,channel=Number(a.ezviz_app_device_channel);
+    // Entity identity distinguishes account/config instances; never key by a label.
+    if(!entity||typeof serial!=='string'||!serial||!Number.isInteger(channel)||channel<1||channel>255)return null;
+    return JSON.stringify([this._hass?.user?.id||'',entity,serial,channel]);
+  }
+  _ensureQualityCycle(){
+    const entity=this._config?.entity,key=this._qualityDeviceKey();
+    if(this._qualityCycle?.entity===entity&&this._qualityCycle.key===key)return this._qualityCycle;
+    let device=key?DEVICE_QUALITY_CACHE.get(key):null;
+    if(!device){
+      device={options:null,version:0,pending:null};
+      if(key)DEVICE_QUALITY_CACHE.set(key,device);
+    }
+    const cycle=this._qualityCycle={entity,key,device,baseline:this._diag?.attributes?.ezviz_app_camera_quality_observed_at_utc??null,
+      snapshot:null,observed:null};
+    this._hydrateQuality(cycle);
+    return cycle;
+  }
+  _hydrateQuality(cycle){
+    if(!cycle?.device.options)return;
+    const current=cycle.snapshot?.current_video_level;
+    cycle.snapshot={state:'available',quality_options:cycle.device.options,
+      current_video_level:cycle.device.options.some(q=>q.video_level===current)?current:null};
+  }
+  _storeQualityOptions(device,snapshot){
+    const options=this._qualityOptions(snapshot).map(q=>({video_level:q.video_level,stream_type:q.stream_type,name:q.name})).sort((a,b)=>b.video_level-a.video_level);
+    if(!options.length)return false;
+    // Bump the observation version even for identical data, so older
+    // in-flight read responses cannot replace a newer source observation.
+    device.version++;
+    if(JSON.stringify(device.options)!==JSON.stringify(options))device.options=options;
+    return true;
+  }
   _qualityOptions(snapshot){
     if(snapshot?.state!=='available'||!Array.isArray(snapshot.quality_options))return [];
     const options=snapshot.quality_options;
@@ -1045,13 +1080,14 @@ class EzvizCameraCard extends HTMLElement {
       options.filter(x=>x?.video_level===o.video_level).length===1);
   }
   _cacheQuality(cycle,snapshot){
-    if(!cycle||this._qualityCycle!==cycle||!this._qualityOptions(snapshot).length)return false;
-    cycle.snapshot={...snapshot,quality_options:this._qualityOptions(snapshot).map(q=>({...q}))};
+    if(!cycle||this._qualityCycle!==cycle||cycle.key!==this._qualityDeviceKey()||!this._storeQualityOptions(cycle.device,snapshot))return false;
+    cycle.snapshot={state:'available',current_video_level:snapshot.current_video_level,quality_options:cycle.device.options};
+    this._hydrateQuality(cycle);
     return true;
   }
   _captureQuality(){
     const cycle=this._qualityCycle,d=this._diag,a=d?.attributes||{};
-    if(!cycle||!this._isPlaying||cycle.entity!==this._config?.entity||this._qualityBusy||
+    if(!cycle||!this._isPlaying||cycle.entity!==this._config?.entity||cycle.key!==this._qualityDeviceKey()||this._qualityBusy||
        !d||['unknown','unavailable','stream_error','connecting'].includes(d.state))return;
     const observed=a.ezviz_app_camera_quality_observed_at_utc;
     // A diagnostic from the previous user playback is not fresh enough.
@@ -1059,9 +1095,10 @@ class EzvizCameraCard extends HTMLElement {
     if(!observed||observed===cycle.baseline||observed===cycle.observed)return;
     const snapshot={state:a.ezviz_app_camera_quality_state,current_video_level:a.ezviz_app_camera_current_video_level,
       quality_options:a.ezviz_app_camera_quality_options};
+    const previous=JSON.stringify(cycle.snapshot);
     if(this._cacheQuality(cycle,snapshot)){
       cycle.observed=observed;
-      if(this._qualityOpen)this._renderQuality(cycle.snapshot);
+      if(this._qualityOpen&&JSON.stringify(cycle.snapshot)!==previous)this._renderQuality(cycle.snapshot);
     }
   }
   _closeQuality(){
@@ -1092,31 +1129,39 @@ class EzvizCameraCard extends HTMLElement {
     if(this._qualityBusy||!this._q('.viewport').classList.contains('live')||this._pipBlocksControls()||this._ptz.opened)return;
     this._qualityOpen=true;this._q('#quality-menu').hidden=false;this._q('#quality').setAttribute('aria-expanded','true');
     clearTimeout(this._hideTimer);this._sizeQualityMenu();
+    const cycle=this._ensureQualityCycle();
     this._captureQuality();
-    const cycle=this._qualityCycle;
-    if(!cycle){this._closeQuality();return;}
+    this._hydrateQuality(cycle);
     if(cycle.snapshot){this._renderQuality(cycle.snapshot);return;}
     const menu=this._q('#quality-menu');menu.replaceChildren();
     const note=document.createElement('div');note.className='quality-note';note.textContent='获取中…';menu.append(note);
     const request=++this._qualityRequest;
-    // Closing/reopening a menu does not cancel the single in-flight query.
-    // A response can populate the cycle even while the menu is closed.
-    if(!cycle.pending){
-      const observed=cycle.observed;
-      // Defer cleanup to a microtask even if callWS throws synchronously.
-      cycle.pending=(async()=>{
+    // All cards for the same verified entity share one in-flight read.
+    // It may fill capability cache after a stop, but never the next cycle's
+    // current selection or a different device.
+    const device=cycle.device,observed=cycle.observed,ownsRead=!device.pending;
+    if(!device.pending){
+      const version=device.version,hass=this._hass;
+      device.pending=(async()=>{
         await Promise.resolve();
         try{
-          const result=await bounded(this._hass.callWS({type:'ezviz_app/quality',entity_id:cycle.entity}),12000);
-          if(this._qualityCycle===cycle&&cycle.observed===observed&&!cycle.snapshot)this._cacheQuality(cycle,result?.snapshot);
-          return result;
-        }finally{cycle.pending=null;}
+          const result=await bounded(hass.callWS({type:'ezviz_app/quality',entity_id:cycle.entity}),12000);
+          const accepted=device.version===version&&this._storeQualityOptions(device,result?.snapshot);
+          return {result,accepted};
+        }finally{device.pending=null;}
       })();
     }
     try{
-      const result=await cycle.pending;
-      if(this._qualityCycle===cycle&&this._qualityOpen&&request===this._qualityRequest)this._renderQuality(cycle.snapshot||result?.snapshot);
+      const {result,accepted}=await device.pending;
+      if(this._qualityCycle!==cycle||cycle.key!==this._qualityDeviceKey())return;
+      this._hydrateQuality(cycle);
+      if(accepted&&ownsRead&&cycle.observed===observed&&cycle.snapshot){
+        cycle.snapshot={...cycle.snapshot,current_video_level:result.snapshot.current_video_level};
+        this._hydrateQuality(cycle);
+      }
+      if(this._qualityOpen&&request===this._qualityRequest)this._renderQuality(cycle.snapshot||result?.snapshot);
     }catch(_){if(this._qualityCycle===cycle&&this._qualityOpen&&request===this._qualityRequest){
+      this._hydrateQuality(cycle);
       if(cycle.snapshot)this._renderQuality(cycle.snapshot);else note.textContent='获取失败';
     }}
   }
