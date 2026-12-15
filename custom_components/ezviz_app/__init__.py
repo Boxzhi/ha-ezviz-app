@@ -189,12 +189,14 @@ async def _quality(hass, connection, msg):
     if target is not None and (type(target) is not int or not 0 <= target <= 9):
         connection.send_error(msg["id"], "invalid_format", "Invalid quality level")
         return
-    if session.quality_lock.locked() or session.quality_switching:
+    if session.quality_lock.locked() or session.quality_pending:
         connection.send_error(msg["id"], "busy", "Camera quality operation in progress")
         return
     # Keep an in-flight write/readback/cleanup alive if the WS client leaves.
+    session.quality_pending = True
     session.quality_switching = target is not None
     task = hass.async_create_background_task(_quality_run(hass, session, target), "EZVIZ quality transaction")
+    task.add_done_callback(lambda _: setattr(session, "quality_pending", False))
     try:
         result = await asyncio.shield(task)
     except Exception:

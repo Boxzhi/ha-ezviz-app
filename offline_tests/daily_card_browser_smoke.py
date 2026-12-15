@@ -112,7 +112,7 @@ with sync_playwright() as pw:
     assert page.evaluate("centered()&&a._q('#quality-menu').querySelector('[aria-checked=true]').textContent==='极清'")
     for width in [320,600,420]:
         page.evaluate("w=>a.style.width=w+'px'",width)
-        assert page.evaluate("centered()")
+        page.wait_for_function("centered()&&a._q('#quality-menu').getBoundingClientRect().top>=a._q('.viewport').getBoundingClientRect().top-.5")
     page.evaluate("a._q('#quality-menu').querySelector('[data-level=\"4\"]').click()")
     page.wait_for_function("!a._qualityBusy")
     assert page.evaluate("a._ready&&qualityCalls.length===2&&!a._qualityOpen")

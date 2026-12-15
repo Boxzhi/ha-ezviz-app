@@ -76,3 +76,30 @@ async def lifecycle():
     await bridge.close()
 asyncio.run(lifecycle())
 print("PASS quality transaction: exact form, one POST, lost response readback, rejection, no-op, unsupported, mapping, isolated lease reset")
+
+
+def native_mapping():
+    from ezviz_app import cn_native_url as n
+    from ezviz_app.cn_vtm import CNVTMProfile
+    resource={"resourceId":"cam-A","deviceSerial":"CAM1","localIndex":1}
+    payload={"resourceInfos":[resource],"VTM":{"cam-A":{}},
+        "CHANNEL":{"cam-A":{"cameraId":"cam-A","deviceSerial":"CAM1","channelNo":1,"videoLevel":1,
+            "videoQualityInfos":[{"videoLevel":1,"streamType":2,"videoQualityName":"均衡"}]}}}
+    profile=CNVTMProfile(1,1,1,"resource_vtm","app_session","android_2026","plain","login_ios")
+    def url(vtm,serial,channel,stream_index,*args,**kwargs):
+        return str(stream_index)
+    with patch.object(n,"get_cn_resources_with_http_500_probes",return_value=payload), \
+         patch.object(n,"resolve_stream_biz_url",return_value=("", "none")), \
+         patch.object(n,"_get_session_bound_stream_token",return_value="fake"), \
+         patch.object(n,"build_native_stream_url",side_effect=url), \
+         patch.object(n,"prepare_cn_stream_url"), \
+         patch.object(n,"detect_image_encryption",return_value="off"), \
+         patch("ezviz_app.cn_app_transport.CNAppWireStream",side_effect=lambda url,**kw:SimpleNamespace(url=url)):
+        c=SimpleNamespace(_ezviz_auto_quality_stream=True)
+        s=n.open_native_app_stream(c,"CAM1",profile,timeout=1)
+        assert s.url=="2" and s.ezviz_stream_index==2
+        c._ezviz_auto_quality_stream=False
+        s=n.open_native_app_stream(c,"CAM1",profile,timeout=1)
+        assert s.url=="1" and s.ezviz_stream_index==1
+native_mapping()
+print("PASS native production auto stream selection and explicit diagnostic profile")

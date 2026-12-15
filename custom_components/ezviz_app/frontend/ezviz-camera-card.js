@@ -151,8 +151,8 @@ const HTML = `
     #quality-menu{position:absolute;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%);
       min-width:80px;width:max-content;max-width:140px;padding:4px;box-sizing:border-box;
       border-radius:10px;background:rgba(23,29,35,.94);color:white;box-shadow:0 2px 12px #0004;
-      display:flex;flex-direction:column;gap:2px;z-index:2}
-    .quality-option{appearance:none;border:0;background:transparent;color:inherit;min-height:32px;
+      display:flex;flex-direction:column;gap:2px;z-index:2;max-height:var(--quality-max-height,140px);overflow-y:auto;overscroll-behavior:contain}
+     .quality-option{flex-shrink:0;appearance:none;border:0;background:transparent;color:inherit;min-height:32px;
       padding:5px 12px;border-radius:7px;font:inherit;font-size:13px;font-weight:500;cursor:pointer;white-space:nowrap}
     .quality-option[aria-checked="true"]{color:#83c5ff;background:#ffffff12}
     .quality-option:hover{background:#ffffff20}
@@ -627,6 +627,7 @@ class EzvizCameraCard extends HTMLElement {
     stage.addEventListener('pointerdown',e=>{
       if(this._qualityOpen&&!e.composedPath().includes(this._q('#quality-anchor')))this._closeQuality();
     },true);
+    stage.addEventListener('click',e=>{if(this._qualityOpen&&!e.composedPath().includes(this._q('#quality-anchor')))this._closeQuality();},true);
     this._q('#quality-menu').addEventListener('keydown',e=>{if(e.key==='Escape'){this._closeQuality();this._q('#quality').focus();}});
     stage.addEventListener('focusin',()=>this._showControls(true));
     stage.addEventListener('focusout',()=>this._scheduleHide(800));
@@ -769,9 +770,11 @@ class EzvizCameraCard extends HTMLElement {
       },{threshold:[0,.03]});this._intersection.observe(this);
     }
     this._zoom.connect();this._ptz.connect();
+    if(typeof ResizeObserver==='function'){this._qualityResize=new ResizeObserver(()=>this._sizeQualityMenu());this._qualityResize.observe(this._q('.viewport'));}
     this._maybeAutoplay();
   }
   disconnectedCallback(){
+    this._qualityResize?.disconnect();this._qualityResize=null;
     this._ptz.disconnect();this._zoom.disconnect();
     window.removeEventListener('location-changed',this._onRoute);window.removeEventListener('popstate',this._onRoute);
     window.removeEventListener('pagehide',this._onPageHide);
@@ -1026,24 +1029,30 @@ class EzvizCameraCard extends HTMLElement {
     if(!menu.hidden)menu.hidden=true;
     if(button.getAttribute('aria-expanded')!=='false')button.setAttribute('aria-expanded','false');
   }
+  _sizeQualityMenu(){
+    if(!this._qualityOpen)return;
+    const top=this._q('#quality-anchor').getBoundingClientRect().top-this._q('.viewport').getBoundingClientRect().top;
+    this._q('#quality-menu').style.setProperty('--quality-max-height',Math.max(32,Math.floor(top-12))+'px');
+  }
   _renderQuality(snapshot){
     const menu=this._q('#quality-menu');menu.replaceChildren();
     const options=Array.isArray(snapshot?.quality_options)?snapshot.quality_options:[];
     const labels=new Set(['流畅','均衡','标清','高清','超清','极清','3K','4K']);
     const unique=options.filter(o=>Number.isInteger(o.video_level)&&[1,2].includes(o.stream_type)&&
       options.filter(x=>x.video_level===o.video_level).length===1).sort((a,b)=>b.video_level-a.video_level);
-    if(!unique.length){const n=document.createElement('div');n.className='quality-note';n.textContent='暂无可用画质';menu.append(n);return;}
+    if(!unique.length){const n=document.createElement('div');n.className='quality-note';n.textContent='暂无可用画质';menu.append(n);this._sizeQualityMenu();return;}
     for(const q of unique){
       const b=document.createElement('button');b.type='button';b.className='quality-option';
       b.setAttribute('role','menuitemradio');b.setAttribute('aria-checked',String(q.video_level===snapshot.current_video_level));
       b.textContent=labels.has(q.name)?q.name:`档位 ${q.video_level}`;b.dataset.level=String(q.video_level);b.addEventListener('click',()=>void this._chooseQuality(q.video_level));menu.append(b);
     }
+    this._sizeQualityMenu();
   }
   async _toggleQuality(){
     if(this._qualityOpen){this._closeQuality();this._scheduleHide();return;}
     if(this._qualityBusy||!this._q('.viewport').classList.contains('live')||this._pipBlocksControls()||this._ptz.opened)return;
     this._qualityOpen=true;this._q('#quality-menu').hidden=false;this._q('#quality').setAttribute('aria-expanded','true');
-    clearTimeout(this._hideTimer);
+    clearTimeout(this._hideTimer);this._sizeQualityMenu();
     const menu=this._q('#quality-menu');menu.replaceChildren();
     const note=document.createElement('div');note.className='quality-note';note.textContent='获取中…';menu.append(note);
     const request=++this._qualityRequest,entity=this._config.entity;

@@ -410,6 +410,7 @@ class CameraSession:
     _reopen_times: deque[float] = field(default_factory=deque)
     _closing: bool = False
     quality_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    quality_pending: bool = False
     quality_switching: bool = False
     quality_revision: int = 0
     on_no_video: object | None = None
