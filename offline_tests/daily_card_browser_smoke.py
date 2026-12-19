@@ -37,7 +37,7 @@ class WebRTCCamera extends VideoRTC {
 }customElements.define('webrtc-camera',WebRTCCamera);
 '''
 SETUP=r'''() => {
- const mk=(id,serial)=>({entity_id:id,state:'idle',attributes:{ezviz_app_integration_version:'1.4.4',ezviz_app_device_serial:serial,ezviz_app_device_channel:1}});
+ const mk=(id,serial)=>({entity_id:id,state:'idle',attributes:{ezviz_app_integration_version:'1.4.5',ezviz_app_device_serial:serial,ezviz_app_device_channel:1}});
  window.calls=[];window.deferred={};window.policy={};
  window.h={states:{'camera.a':mk('camera.a','TEST0001'),'camera.b':mk('camera.b','TEST0002'),'camera.c':mk('camera.c','TEST0003'),'camera.d':mk('camera.d','TEST0004'),'sensor.a':mk('sensor.a','TEST0001')},user:{is_admin:true},hassUrl:p=>'https://example.invalid'+p,callWS(m){calls.push({...m});if(m.type==='auth/sign_path')return Promise.resolve({path:m.path+'&authSig=mock'});if(m.type==='ezviz_app/prepare_playback'){let id=m.entity_id.split('.')[1];if(policy[id]==='defer')return new Promise(r=>deferred[id]=r);if(policy[id]?.includes(m.mode))return Promise.reject(Error('not_ready'));return Promise.resolve({stream:'ezviz_app_'+({a:'aaaa',b:'bbbb',c:'cccc',d:'dddd'}[id])+(m.refresh_audio?'_654321':'_123456')+(m.mode==='webrtc'?'_rtc':'')});}return Promise.resolve({});}};
  window.add=(serial)=>{const el=document.createElement('ezviz-camera-card');el.style.width='420px';el.setConfig({device_serial:serial,muted:true});document.body.append(el);el.hass=h;el._capabilities=()=>({rtc:true,mse:true,hevcRTC:true,hevcMSE:true});return el;};
@@ -68,6 +68,26 @@ with sync_playwright() as pw:
     assert page.evaluate("getComputedStyle(a._q('.identity-icon')).display==='none'")
     assert page.evaluate("a._config.entity==='camera.a'&&b._config.entity==='camera.b'&&a._diag.entity_id==='sensor.a'&&unknown._config===null")
     assert page.evaluate("a._q('.identity-name').textContent==='屋前'&&b._q('.identity-model').textContent==='CS-TEST-B'&&!a._q('.identity').hidden&&getComputedStyle(a._q('.identity-icon')).display==='none'&&a._q('.message').hidden&&a._q('.message').textContent===''&&getComputedStyle(a._q('.viewport')).backgroundColor==='rgb(3, 7, 10)'&&getComputedStyle(a._q('.main-button')).display!=='none'")
+    # A denied cloud session must cancel an in-flight attempt without fallback.
+    page.evaluate("""() => {
+      const card=add('TEST0003'), attrs=h.states['camera.c'].attributes;
+      policy.c='defer';card._begin();
+      Object.assign(attrs,{ezviz_app_video_stage:'stream_error',ezviz_app_cloud_http_status:500});
+      card.hass=h;
+      if(!card._isPlaying)throw Error('500 alone must not block playback');
+      attrs.ezviz_app_cloud_probe_state='needs_auth_verification';card.hass=h;
+      if(card._isPlaying||!card._q('.message').textContent.includes('重新认证')||
+          !card._q('.main-button').disabled)throw Error('authorization feedback');
+      card._begin();
+      if(calls.filter(x=>x.entity_id==='camera.c'&&x.type==='ezviz_app/prepare_playback').length!==1)
+        throw Error('unexpected retry');
+      deferred.c({stream:'ezviz_app_cccc_123456_rtc'});
+      Object.assign(attrs,{ezviz_app_video_stage:'idle',ezviz_app_cloud_http_status:null,
+                           ezviz_app_cloud_probe_state:'not_needed'});
+      card.hass=h;
+      if(card._q('.main-button').disabled||!card._q('.message').hidden)throw Error('stale auth');
+      card.remove();delete policy.c;delete deferred.c;calls.length=0;
+    }""")
     page.evaluate("unknown.remove();policy.b=['webrtc','mse'];a._begin();b._begin()")
     assert page.evaluate("a._q('.main-button').hidden&&getComputedStyle(a._q('.main-button')).display==='none'&&!a._q('.spinner').hidden&&getComputedStyle(a._q('.spinner')).display==='block'&&getComputedStyle(a._q('.overlay')).backgroundColor==='rgb(3, 7, 10)'&&a._q('.message').textContent==='正在加载...'")
     page.wait_for_function("a._ready&&b._ready",timeout=14000)

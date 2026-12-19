@@ -1,4 +1,4 @@
-/* EZVIZ Camera v1.4.4. Independent production player; no test UI. */
+/* EZVIZ Camera v1.4.5. Independent production player; no test UI. */
 function bounded(promise,ms){let timer;return Promise.race([Promise.resolve(promise),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),ms);})]).finally(()=>clearTimeout(timer));}
 function createTransport(){
   if(!customElements.get('ezviz-camera-transport')){
@@ -30,7 +30,7 @@ function createTransport(){
   }
   return document.createElement('ezviz-camera-transport');
 }
-const VERSION = "1.4.4";
+const VERSION = "1.4.5";
 // Page-lifetime device capabilities, never current playback state or credentials.
 const DEVICE_QUALITY_CACHE = new Map();
 const ICON_PLAY = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M12.1 6.7 C10.2 5.6 9.3 6.9 9.3 9.2 L9.3 22.8 C9.3 25.1 10.2 26.4 12.1 25.3 L25.1 18 C27.7 16.5 27.7 15.5 25.1 14 Z"/></svg>';
@@ -668,6 +668,11 @@ class EzvizCameraCard extends HTMLElement {
     }
     this._bindingError='';
     this._diag=this._findDiagnostics(hass);
+    if(this._needsReauth() && this._isPlaying && !this._ready){
+      const record=this._attempts.at(-1);
+      if(record)record.result='needs_auth_verification';
+      this._stop('reauth');
+    }
     const revision=hass.states?.[this._config.entity]?.attributes?.ezviz_app_quality_revision;
     if(Number.isInteger(revision)){
       if(this._qualityRevision!==null&&revision>this._qualityRevision&&this._isPlaying&&!this._qualityBusy){
@@ -750,6 +755,16 @@ class EzvizCameraCard extends HTMLElement {
     this._setIdentityCandidates([interfaceImage, clean(cfg.product_image), this._defaultProductImage(name,model)]);
     identity.hidden=!this._config||this._q('.viewport').dataset.state==='live';
   }
+  _needsReauth(){
+    if(!this._config)return false;
+    const camera=this._hass?.states?.[this._config.entity];
+    return [camera,this._diag].some(s=>{
+      const a=s?.attributes;
+      if(!a||s.state==='unavailable'||s.state==='unknown')return false;
+      return a.ezviz_app_cloud_probe_state==='needs_auth_verification' ||
+        (a.ezviz_app_video_stage==='stream_error' && [401,403].includes(a.ezviz_app_cloud_http_status));
+    });
+  }
   _findDiagnostics(hass){
     const states=hass?.states||{}, cam=states[this._config?.entity];
     const a=cam?.attributes||{};
@@ -807,7 +822,7 @@ class EzvizCameraCard extends HTMLElement {
     if(intent.route===location.pathname&&intent.entity===this._config?.entity&&!this._isPlaying)this._begin(intent.muted);
     else this._qualityCycle=null;
   }
-  _maybeAutoplay(){if(this.isConnected&&this._config?.autoplay===true&&!this._autoplayStarted&&!document.hidden&&!this._offscreen){this._autoplayStarted=true;this._begin();}}
+  _maybeAutoplay(){if(this.isConnected&&this._config?.autoplay===true&&!this._needsReauth()&&!this._autoplayStarted&&!document.hidden&&!this._offscreen){this._autoplayStarted=true;this._begin();}}
   _findVideo(host){
     if(!host)return null;
     if(host.video?.tagName==='VIDEO')return host.video;
@@ -824,6 +839,7 @@ class EzvizCameraCard extends HTMLElement {
     this._resumeIntent=null;
     if(this._isPlaying){const v=this._findVideo(this._view);if(v?.paused&&v.readyState>=2){Promise.resolve(v.play()).catch(()=>this._toast('无法开始播放，请重试'));return;}this._stop('cancel');return;}
     if(!this._config||!this._hass||!this.isConnected)return;
+    if(this._needsReauth()){this._updateStatus();return;}
     const a=this._hass.states?.[this._config.entity]?.attributes||{};
     if(a.ezviz_app_integration_version!==VERSION){this._status='前后端版本不一致，请更新集成并刷新页面';this._updateStatus();return;}
     this._ensureQualityCycle();
@@ -970,15 +986,18 @@ class EzvizCameraCard extends HTMLElement {
     const recovering=!!((this._fullIntent?.entered&&this._fullIntent.wasPlaying&&this._fullIntent.video===v&&this._fullIntent.generation===this._generation)||(this._fullReturn&&this._fullReturn.video===v&&this._fullReturn.generation===this._generation&&!this._fullReturn.failed));
     const live=!!(this._isPlaying&&ready&&this._ready&&(v.paused!==true||recovering));
     const resume=this._isPlaying&&ready&&v.paused===true&&!live;
-    const err=!!this._bindingError||(!this._isPlaying&&/失败|错误|超时|不一致|不可用|不兼容/.test(this._status||''));
+    const authError=!this._isPlaying && this._needsReauth()
+      ? (this._hass.user?.is_admin?'萤石授权异常，请在 HA 设置 → 修复中重新认证':'萤石授权异常，请联系管理员重新认证')
+      : '';
+    const err=!!authError||!!this._bindingError||(!this._isPlaying&&/失败|错误|超时|不一致|不可用|不兼容/.test(this._status||''));
     const state=live?'live':resume?'resume':this._isPlaying?'loading':err?'error':'idle';
     stage.dataset.state=state;stage.classList.toggle('live',live);
     const overlay=this._q('.overlay');overlay.hidden=live;overlay.classList.toggle('hide',live);
     this._q('.identity').hidden=live||!this._config;
-    const btn=this._q('.main-button');btn.hidden=live||state==='loading';btn.disabled=!!this._bindingError;
+    const btn=this._q('.main-button');btn.hidden=live||state==='loading';btn.disabled=!!this._bindingError||!!authError;
     btn.classList.toggle('resume',resume);
     btn.setAttribute('aria-label',resume?'继续播放':this._isPlaying?'取消连接':err?'重新播放':'播放萤石摄像机');
-    const message=this._q('.message');const text=this._bindingError||(resume?'点击继续播放':state==='loading'?'正在加载...':state==='error'?String(this._status||'连接失败，请重试'):'');
+    const message=this._q('.message');const text=this._bindingError||authError||(resume?'点击继续播放':state==='loading'?'正在加载...':state==='error'?String(this._status||'连接失败，请重试'):'');
     if(message.textContent!==text)message.textContent=text;message.hidden=!text;
     this._q('.spinner').hidden=state!=='loading';
     if(!live){this._closeQuality();stage.classList.remove('controls-visible');this._zoom.cancel();}

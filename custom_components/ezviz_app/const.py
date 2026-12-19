@@ -1,6 +1,6 @@
 """EZVIZ App production configuration."""
 DOMAIN = "ezviz_app"
-INTEGRATION_VERSION = "1.4.4"
+INTEGRATION_VERSION = "1.4.5"
 NATIVE_PROFILE = {
     "stream_client_type": 1, "stream_index": 1,
     "vtm_metadata_source": "resource_vtm", "vtm_token_source": "app_session",

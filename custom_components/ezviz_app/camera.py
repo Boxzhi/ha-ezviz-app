@@ -56,6 +56,7 @@ class EzvizAppCamera(HACamera):
             "ezviz_app_cloud_probe_state": self.session.cloud_probe_state,
             "ezviz_app_cloud_probe_selected": self.session.cloud_probe_selected,
             "ezviz_app_cloud_probe_results": list(self.session.cloud_probe_results),
+            "ezviz_app_last_cloud_probe_results": list(self.session.last_cloud_probe_results),
             "ezviz_app_cloud_session_check": dict(self.session.cloud_session_flags),
             "ezviz_app_received_keyframe": self.session._got_video,
             "ezviz_app_mpegts_output": self.session._got_mpegts,
@@ -160,7 +161,10 @@ class EzvizAppCamera(HACamera):
     @callback
     def _status_updated(self):
         self.async_write_ha_state()
-        if self.session.stage == "stream_error" and self.session.cloud_http_status in (401, 403):
+        if self.session.stage == "stream_error" and (
+            self.session.cloud_http_status in (401, 403)
+            or self.session.cloud_probe_state == "needs_auth_verification"
+        ):
             account = self.entry.account_entry
             pending = self.hass.data.setdefault(DOMAIN + "_reauth_pending", set())
             if account.entry_id not in pending:

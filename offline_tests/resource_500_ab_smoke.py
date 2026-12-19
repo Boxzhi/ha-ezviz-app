@@ -252,6 +252,47 @@ def run():
     assert cn_client._safe_cloud_business_code({"meta": {"code": True}}) is None
     entry = types.SimpleNamespace(data={}, options={}, entry_id="fake")
     session = CameraSession(object(), entry)
+    evidence = [{"http_status": code} for code in (500, 401, 401)]
+    client = types.SimpleNamespace(_ezviz_probe_state="needs_auth_verification",
+                                   _ezviz_probe_results=evidence)
+    session._record_cloud_probe(client)
+    client._ezviz_probe_state = "cooldown"
+    client._ezviz_probe_results = evidence[:1]
+    session._record_cloud_probe(client)
+    assert session.cloud_probe_state == "needs_auth_verification"
+    assert session.cloud_probe_results == evidence
+    session._record_cloud_probe(types.SimpleNamespace())
+    assert session.cloud_probe_state == "not_needed"
+    assert session.cloud_probe_results == []
+    assert session.last_cloud_probe_results == evidence
+    session._record_cloud_probe(client)
+    assert session.cloud_probe_state == "cooldown"
+    assert session.last_cloud_probe_results == evidence
+    # Two cameras under one account should create only one HA repair.
+    ns = types.SimpleNamespace
+    with patch.dict(sys.modules, {
+        "homeassistant.components.camera": ns(Camera=object),
+        "homeassistant.components.camera.const": ns(CameraEntityFeature=ns(STREAM=1)),
+        "homeassistant.helpers.device_registry": ns(DeviceInfo=dict),
+        "homeassistant.core": ns(callback=lambda fn: fn),
+    }):
+        from ezviz_app.camera import EzvizAppCamera
+        calls = []
+        account = ns(entry_id="account", async_start_reauth=calls.append)
+        hass = ns(data={})
+        session.stage = "stream_error"
+        session.cloud_http_status = 500
+        camera = ns(session=session, entry=ns(account_entry=account),
+                    hass=hass, async_write_ha_state=lambda: None)
+        EzvizAppCamera._status_updated(camera)
+        assert not calls
+        session.cloud_probe_state = "needs_auth_verification"
+        EzvizAppCamera._status_updated(camera)
+        other = CameraSession(object(), entry)
+        other.stage = "stream_error"
+        other.cloud_probe_state = "needs_auth_verification"
+        EzvizAppCamera._status_updated(ns(**{**vars(camera), "session": other}))
+        assert calls == [hass]
     assert session._acquire_cloud_probe() is True
     assert session._acquire_cloud_probe() is False
     print("v0.3.20 A/B HTTP + business-code + no-login + privacy + cooldown: PASS")

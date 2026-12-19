@@ -425,6 +425,7 @@ class CameraSession:
     cloud_probe_selected: str = "original"
     cloud_probe_results: list[dict] = field(default_factory=list)
     cloud_session_flags: dict[str, bool] = field(default_factory=dict)
+    last_cloud_probe_results: list[dict] = field(default_factory=list)
     _cloud_probe_until: float = 0.0
     _cloud_probe_lock: threading.Lock = field(default_factory=threading.Lock)
     _got_mpegts: bool = False
@@ -708,6 +709,20 @@ class CameraSession:
         except asyncio.CancelledError:
             pass
 
+    def _record_cloud_probe(self, client) -> None:
+        state = getattr(client, "_ezviz_probe_state", "not_needed")
+        results = list(getattr(client, "_ezviz_probe_results", []))
+        self.cloud_session_flags = dict(getattr(client, "_ezviz_probe_session_flags", {}))
+        # A cooldown retry only repeats the baseline. It cannot disprove two
+        # independent authorization denials from the preceding comparison.
+        if state == "cooldown" and self.cloud_probe_state == "needs_auth_verification":
+            return
+        if state in ("failed", "recovered", "needs_auth_verification", "halted_rate_limit"):
+            self.last_cloud_probe_results = results.copy()
+        self.cloud_probe_state = state
+        self.cloud_probe_selected = getattr(client, "_ezviz_probe_selected", "original")
+        self.cloud_probe_results = results
+
     def _acquire_cloud_probe(self) -> bool:
         """One comparison burst per config-entry camera per ten minutes.
 
@@ -925,10 +940,7 @@ class CameraSession:
                         stream.close()
                     return
                 self.cloud_bootstrap_step = getattr(client, "_ezviz_bootstrap_step", "complete")
-                self.cloud_probe_state = getattr(client, "_ezviz_probe_state", "not_needed")
-                self.cloud_probe_selected = getattr(client, "_ezviz_probe_selected", "original")
-                self.cloud_probe_results = list(getattr(client, "_ezviz_probe_results", []))
-                self.cloud_session_flags = dict(getattr(client, "_ezviz_probe_session_flags", {}))
+                self._record_cloud_probe(client)
                 self.vtm_profile_prepared = True
                 self.vtm_wire_profile = getattr(stream, "ezviz_wire_profile", "upstream")
                 self.vtm_stream_biz_source = getattr(stream, "ezviz_stream_biz_source", "not_checked")
@@ -1043,10 +1055,7 @@ class CameraSession:
                     if self.cloud_http_status is None:
                         self.cloud_http_status = safe_cloud_http_status(err)
                     self.cloud_http_error_kind = getattr(client, "_ezviz_bootstrap_error_kind", None) or safe_cloud_http_error_kind(err)
-                    self.cloud_probe_state = getattr(client, "_ezviz_probe_state", "not_needed")
-                    self.cloud_probe_selected = getattr(client, "_ezviz_probe_selected", "original")
-                    self.cloud_probe_results = list(getattr(client, "_ezviz_probe_results", []))
-                    self.cloud_session_flags = dict(getattr(client, "_ezviz_probe_session_flags", {}))
+                    self._record_cloud_probe(client)
                     # No raw exception text: it might contain sensitive stream tickets.
                     # Vendor exception messages may embed URLs or tickets;
                     # classify only recognized, fixed failure signatures.
@@ -1276,9 +1285,10 @@ class CameraSession:
         self.cloud_bootstrap_step = "not_started"
         self.cloud_http_status = None
         self.cloud_http_error_kind = "none"
-        self.cloud_probe_state = "not_needed"
-        self.cloud_probe_selected = "original"
-        self.cloud_probe_results = []
+        if self.cloud_probe_state != "needs_auth_verification":
+            self.cloud_probe_state = "not_needed"
+            self.cloud_probe_selected = "original"
+            self.cloud_probe_results = []
         self.cloud_session_flags = {}
         self._got_video = False
         self._got_mpegts = False
