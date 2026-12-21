@@ -9,7 +9,6 @@ import asyncio
 import contextlib
 import hashlib
 import logging
-import secrets
 import time
 import re
 import socket
@@ -48,7 +47,6 @@ class Go2rtcBridge:
         self._runner = None
         self._client = None
         self._port = None
-        self._nonce = secrets.token_hex(8)
         self._owned = {}
         self._closed = False
         self._leases = {}
@@ -159,28 +157,54 @@ class Go2rtcBridge:
                 raise BridgeError("go2rtc_invalid_response")
             return result
 
+    @staticmethod
+    def _idle_source(stream):
+        if not isinstance(stream, dict) or stream.get("consumers") not in (None, []):
+            return None
+        producers = stream.get("producers")
+        if not isinstance(producers, list) or len(producers) != 1:
+            return None
+        item = producers[0]
+        if isinstance(item, dict) and set(item) == {"url"} and isinstance(item["url"], str):
+            return item["url"]
+        return None
+
     async def _register(self, current, name, source, owner):
-        known = self._owned.get(name)
         if name in current:
-            # An existing unknown source is NEVER overwritten. For one already
-            # created by us, validate idle URL when available. A running go2rtc
-            # producer serializes its connection rather than the configured URL.
-            if known != (owner, source):
-                raise BridgeError("stream_name_conflict")
-            existing = current[name]
-            producers = existing.get("producers", []) if isinstance(existing, dict) else []
-            if len(producers or []) == 1 and set(producers[0]) == {"url"}:
-                if producers[0]["url"] != source:
+            existing = self._idle_source(current[name])
+            if self._owned.get(name) == (owner, source):
+                # Active producers expose connection details instead of their URL.
+                if existing is not None and existing != source:
                     raise BridgeError("stream_name_conflict")
-            return
-        # PATCH is ephemeral in the pinned go2rtc source; unlike PUT it does not
-        # call app.PatchConfig. Names include a per-process random suffix.
+                return
+            if existing == source:
+                self._owned[name] = (owner, source)
+                return
+            # Only rotate a previous idle loopback source for this exact camera
+            # and profile. Never repoint a foreign, busy or ambiguous stream.
+            profile = "compatible" if name.endswith("_h264") else "native"
+            slot = "&slot=1" if source.endswith("&slot=1") else ""
+            pattern = (rf"http://127[.]0[.]0[.]1:[0-9]{{1,5}}/{profile}/{re.escape(owner)}"
+                       rf"[?]auth=[A-Za-z0-9_-]{{43}}{slot}")
+            if name.endswith("_rtc") or not existing or not re.fullmatch(pattern, existing):
+                raise BridgeError("stream_name_conflict")
+            alias = name + "_rtc"
+            if alias in current and self._idle_source(current[alias]) != self._rtc_source(name):
+                raise BridgeError("stream_name_conflict")
+        # PATCH changes only the runtime source. PUT/DELETE persist shared YAML.
+        replacing = name in current
         async with self._client.patch(self.api, params={"name": name, "src": source},
                                       allow_redirects=False) as response:
             if response.status not in (200, 204):
                 raise BridgeError("go2rtc_register_failed")
+        if replacing and self._idle_source((await self._streams()).get(name)) != source:
+            raise BridgeError("go2rtc_register_failed")
         self._owned[name] = (owner, source)
         current[name] = {"producers": [{"url": source}]}
+
+    @staticmethod
+    def _rtc_source(name):
+        return f"ffmpeg:{name}#video=copy#audio=opus#timeout=35"
 
     async def prepare(self, session, *, mode, hevc, viewer, refresh_audio=False):
         if mode not in ("webrtc", "mse", "hls") or type(hevc) is not bool or type(refresh_audio) is not bool or (refresh_audio and mode != "webrtc"):
@@ -202,18 +226,18 @@ class Go2rtcBridge:
                 owner = session.entry.entry_id
                 # A bounded alternate pair of runtime aliases for audio recovery.
                 # Never overwrite a shared producer or terminate other viewers.
-                # At most two pairs (normal/recovery) per video profile per boot.
-                identity = owner + session.capability + (":audio-recovery" if refresh_audio else "")
+                # At most two pairs (normal/recovery) per video profile and quality slot.
+                identity = "ezviz-app-v2:" + owner + (":audio-recovery" if refresh_audio else "")
                 # Bounded alternating slots: separate the immediately previous
                 # go2rtc consumer buffers without leaking an alias per switch.
                 revision = getattr(session, "quality_revision", 0)
                 if revision % 2:
                     identity += ":quality-slot-1"
-                digest = hashlib.sha256(identity.encode()).hexdigest()[:16]
+                digest = hashlib.sha256(identity.encode()).hexdigest()[:32]
                 # Browser receives only the alias, never the capability or bridge URL.
                 compatible = not hevc and session.media_codec != "h264"
                 suffix = "_h264" if compatible else ""
-                name = f"ezviz_app_{digest}_{self._nonce}{suffix}"
+                name = f"ezviz_app_{digest[:16]}_{digest[16:]}{suffix}"
                 path = "compatible" if compatible else "native"
                 source = f"http://127.0.0.1:{self._port}/{path}/{owner}?" + urlencode({"auth": session.capability, **({"slot": "1"} if revision % 2 else {})})
                 await self._register(streams, name, source, owner)
@@ -221,7 +245,7 @@ class Go2rtcBridge:
                     # Pull the already registered source over go2rtc's own local
                     # RTSP listener. Copy video; AAC->Opus only when RTC consumes.
                     alias = name + "_rtc"
-                    await self._register(streams, alias, f"ffmpeg:{name}#video=copy#audio=opus#timeout=35", owner)
+                    await self._register(streams, alias, self._rtc_source(name), owner)
                     name = alias
                 if getattr(session, "quality_switching", False):
                     raise BridgeError("camera_unavailable")
