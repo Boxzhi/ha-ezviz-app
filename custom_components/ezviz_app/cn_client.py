@@ -471,7 +471,8 @@ def normalize_resources(payload: dict) -> dict:
         "p2pInfos": "P2P", "productInfos": "PRODUCTS_INFO",
         "secretKeyInfos": "KMS", "simCard": "SIM_CARD",
         "statusExtInfos": "STATUS_EXT", "statusInfos": "STATUS",
-        "switchStatusInfos": "SWITCH", "wifiInfos": "WIFI",
+        "switchStatusInfos": "SWITCH", "ttsServers": "TTS", "ttsInfos": "TTS",
+        "wifiInfos": "WIFI",
     }
     for source, dest in section_names.items():
         if source in payload and dest not in out:
@@ -652,10 +653,12 @@ def list_cn_cameras(token: dict, on_token_updated=None) -> list[dict]:
     client = make_cn_client(token, on_token_updated=on_token_updated)
     try:
         from .cn_ptz import ptz_by_channel
+        from .cn_talk import talk_by_channel
         payload = client._api_get_pagelist(page_filter="VTM", limit=50)
         rows = camera_metadata(payload)
         for row in rows:
             row["ptz_by_channel"] = ptz_by_channel(payload, row["serial"])
+            row["talk_by_channel"] = talk_by_channel(payload, row["serial"])
         return rows
     finally:
         client.close_session()

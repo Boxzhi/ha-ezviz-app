@@ -39,7 +39,7 @@ async def main():
     async def static(paths):assert paths[0][0]=='/ezviz_app/static'
     hass.http=types.SimpleNamespace(register_view=lambda v:None,async_register_static_paths=static)
     hass.bus=types.SimpleNamespace(async_listen_once=lambda e,f:None)
-    await m.async_setup(hass,{});assert len(hass.commands)==5
+    await m.async_setup(hass,{});assert len(hass.commands)==8
     a=Entry('a',['CAM1111','CAM2222']);b=Entry('b',['CAM3333'])
     await m.async_setup_entry(hass,a);await m.async_setup_entry(hass,b)
     sessions=list(hass.data[m.DOMAIN].values());assert len(sessions)==3
@@ -58,6 +58,10 @@ async def main():
     conn=Conn(True);await m._ptz(hass,conn,{**pmsg,'entity_id':'camera.foreign'});assert conn.out[1][1]=='not_supported'
     conn=Conn(False);await m._quality(hass,conn,{'id':3,'entity_id':'camera.a','video_level':3});assert conn.out[1][1]=='unauthorized'
     conn=Conn(True);await m._quality(hass,conn,{'id':3,'entity_id':'camera.foreign'});assert conn.out[1][1]=='not_found'
+    tmsg={'id':4,'entity_id':'camera.a','viewer':'viewer-1111111111111'}
+    conn=Conn(False);await m._talk_start(hass,conn,tmsg);assert conn.out[1][1]=='unauthorized'
+    conn=Conn(True);await m._talk_start(hass,conn,tmsg);assert conn.out[1][1]=='not_supported'
+    conn=Conn(False);await m._talk_stop(hass,conn,tmsg);assert conn.out[0]=='result'
     msg={'id':1,'entity_id':'camera.a','mode':'webrtc','hevc':True,'viewer':'viewer-1111111111111'}
     conn=Conn(False);await m._prepare_playback(hass,conn,msg);assert conn.out[1][1]=='unauthorized'
     conn=Conn(True);await m._prepare_playback(hass,conn,{**msg,'entity_id':'camera.foreign'});assert conn.out[1][1]=='not_found'

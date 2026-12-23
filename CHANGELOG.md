@@ -1,3 +1,11 @@
+# v1.4.9 · 双向语音对讲与接口动态能力识别
+
+- **纯接口动态识别对讲能力**：解析中国区 `/v3/devices/resources` 真实返回的 `jsonSupportStr` / `supportExt` 对讲标志位（`SupportTalk` `"2"`、`SupportTalkType` `"51"`、`SupportChannelTalk` `"192"` 等）以及 `ttsServers` / `TTS` 中继节点与 SECP256R1 公钥。绝不根据设备型号、名称或序列号硬编码；支持对讲的通道才在卡片底部控制栏显示麦克风按钮，不支持的设备自动隐藏。
+- **中国区云端 TTS 双向语音对讲（`cn_talk.py`）**：复用账号 `AccountSession` 获取一次性流凭据，直连设备专属 `ttsServers` 节点完成双层 ECDH 握手与音频编码协商；内置零依赖 G.711 A-law / μ-law 编码器与 8kHz/16kHz 线性重采样，并在设备要求 AAC-LC 16kHz 时按需调用本地 `ffmpeg` 实时封装 ADTS。
+- **前端麦克风采集与交互**：使用 `AudioWorklet`（兼容回退 `ScriptProcessor`）采集浏览器麦克风单声道音频并开启原生回声消除（`echoCancellation`）、降噪与自动增益；底部声音按钮左侧新增麦克风开关，通话期间右上角显示呼吸指示胶囊与实时计时（点击胶囊或麦克风均可挂断）。全双工模式自动打开画面声音，半双工模式对讲期间临时静音防啸叫。
+- **权限、互斥与自动挂断保护**：要求 HA `POLICY_CONTROL` 控制权限；同一摄像头同一时刻仅允许一个客户端对讲（其余提示占用），单次最长 60 秒、空闲 12 秒自动保护；停止播放、切后台、页面隐藏、进入画中画、WebSocket 断开或集成卸载时双向自动发送 `STOP` 并释放麦克风与套接字。
+- **诊断与离线回归**：新增 `ezviz_app_talk_supported`、`ezviz_app_talk_mode`、`ezviz_app_talk_state`、`ezviz_app_talk_codec`、`ezviz_app_talk_error` 属性及 `offline_tests/talk_smoke.py` 端到端 ECDH 握手与能力隔离回归测试。
+
 # v1.4.8 · 续期失败判定与诊断
 
 - 刷新失败时区分更准确：DNS、超时、连接中断、408/429 视为临时错误，稍后重试；刷新接口返回其他 4xx 视为凭据失效。国内接口对无效会话会返回 HTTP 500，因此取流已经确认会话未授权（两次 401）后，刷新若仍得到 HTTP 错误，会直接发起 HA 重新认证，不会出现既不能播放、也没有修复提示的情况。

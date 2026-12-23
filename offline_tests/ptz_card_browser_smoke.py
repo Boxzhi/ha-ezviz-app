@@ -14,8 +14,8 @@ with sync_playwright() as pw:
     page.evaluate("""() => {
       window.calls=[];window.defer=false;window.resolveStart=null;
       window.h={states:{
-        'camera.a':{attributes:{ezviz_app_integration_version:'1.4.8',ezviz_app_ptz_directions:['UP','DOWN','LEFT','RIGHT']}},
-        'camera.b':{attributes:{ezviz_app_integration_version:'1.4.8',ezviz_app_ptz_directions:[]}}},
+        'camera.a':{attributes:{ezviz_app_integration_version:'1.4.9',ezviz_app_ptz_directions:['UP','DOWN','LEFT','RIGHT']}},
+        'camera.b':{attributes:{ezviz_app_integration_version:'1.4.9',ezviz_app_ptz_directions:[]}}},
         callWS(m){calls.push(m);if(defer&&m.direction!=='STOP'){defer=false;return new Promise(r=>resolveStart=()=>r({state:'moving'}));}
           return Promise.resolve({state:m.direction==='STOP'?'idle':'moving'});}
       };

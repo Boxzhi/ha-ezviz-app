@@ -1,4 +1,4 @@
-/* EZVIZ Camera v1.4.8. Independent production player; no test UI. */
+/* EZVIZ Camera v1.4.9. Independent production player; no test UI. */
 function bounded(promise,ms){let timer;return Promise.race([Promise.resolve(promise),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),ms);})]).finally(()=>clearTimeout(timer));}
 function createTransport(){
   if(!customElements.get('ezviz-camera-transport')){
@@ -30,7 +30,7 @@ function createTransport(){
   }
   return document.createElement('ezviz-camera-transport');
 }
-const VERSION = "1.4.8";
+const VERSION = "1.4.9";
 // Page-lifetime device capabilities, never current playback state or credentials.
 const DEVICE_QUALITY_CACHE = new Map();
 const ICON_PLAY = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M12.1 6.7 C10.2 5.6 9.3 6.9 9.3 9.2 L9.3 22.8 C9.3 25.1 10.2 26.4 12.1 25.3 L25.1 18 C27.7 16.5 27.7 15.5 25.1 14 Z"/></svg>';
@@ -165,6 +165,17 @@ const HTML = `
     .quality-note{font-size:12px;padding:6px;text-align:center;white-space:nowrap}
     #quality-menu[hidden]{display:none!important}
     #sound svg{width:23px;height:23px}
+    #talk svg{width:21px;height:21px;stroke-width:1.95}
+    #talk[aria-pressed="true"]{color:#7cc4ff;background:rgba(124,196,255,.18)}
+    #talk-badge{position:absolute;top:10px;right:12px;z-index:6;display:inline-flex;align-items:center;
+      gap:6px;padding:5px 10px;border-radius:999px;background:rgba(15,23,34,.76);
+      -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);color:#f0f6ff;
+      font:500 12px/1.2 -apple-system,BlinkMacSystemFont,sans-serif;pointer-events:auto;
+      cursor:pointer;border:1px solid rgba(124,196,255,.34);user-select:none}
+    #talk-badge[hidden]{display:none!important}
+    .talk-dot{width:7px;height:7px;border-radius:50%;background:#ff5c5c;box-shadow:0 0 6px #ff5c5caa;
+      animation:talk-pulse 1.2s ease-in-out infinite}
+    @keyframes talk-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.42;transform:scale(.82)}}
     #toast{position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:6;
       max-width:92%;padding:6px 10px;border-radius:7px;background:rgba(12,20,31,.8);
       font:12px/1.4 -apple-system,BlinkMacSystemFont,sans-serif;color:#f0f3f8;
@@ -211,12 +222,16 @@ const HTML = `
       <button class="control" id="stop" type="button" aria-label="停止播放" title="停止播放">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5.2" y="5.2" width="13.6" height="13.6" rx="1.8"/></svg>
       </button>
+      <button class="control" id="talk" type="button" aria-label="开启语音对讲" title="开启语音对讲" aria-pressed="false" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/><path d="M8.5 21h7"/></svg>
+      </button>
       <button class="control" id="sound" type="button" aria-label="开启声音" title="开启声音" aria-pressed="false">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16 9 5 6m0-6-5 6"/></svg>
       </button>
     </div>
   </div>
   <div id="toast" role="status" aria-live="polite"></div>
+  <button id="talk-badge" type="button" aria-label="结束语音对讲" title="点击挂断对讲" hidden><span class="talk-dot" aria-hidden="true"></span><span id="talk-timer">通话中 00:00</span></button>
   <div id="ptz-panel" role="group" aria-label="云台控制" hidden>
     <div id="ptz-sector" aria-hidden="true"></div>
     <button type="button" class="ptz-arrow" data-direction="UP" aria-label="向上"><svg viewBox="0 0 12 12"><path d="M2 8l4-4 4 4"/></svg></button>
@@ -576,6 +591,205 @@ class PtzOverlay {
   }
 }
 
+function pcm16ToBase64(samples){
+  const bytes=new Uint8Array(samples.buffer,samples.byteOffset,samples.byteLength);
+  let bin='';
+  for(let i=0;i<bytes.length;i+=2048){
+    bin+=String.fromCharCode(...bytes.subarray(i,Math.min(bytes.length,i+2048)));
+  }
+  return btoa(bin);
+}
+
+const TALK_WORKLET_CODE=`class EzvizPcmCapture extends AudioWorkletProcessor{process(inputs){const ch=inputs[0]&&inputs[0][0];if(ch&&ch.length){this.port.postMessage(new Float32Array(ch));}return true;}}registerProcessor('ezviz-pcm-capture',EzvizPcmCapture);`;
+
+class TalkOverlay {
+  constructor(card, stage) {
+    this.card=card;this.stage=stage;
+    this.button=card._q('#talk');this.badge=card._q('#talk-badge');this.timerEl=card._q('#talk-timer');
+    this.supported=false;this.mode='none';this.active=false;this.starting=false;
+    this.tx=null;this.onBlur=()=>this.stop('blur');
+    this.button.addEventListener('click',()=>void this.toggle());
+    this.badge.addEventListener('click',()=>void this.stop('user'));
+  }
+  connect(){window.addEventListener('blur',this.onBlur);}
+  disconnect(){this.stop('disconnect');window.removeEventListener('blur',this.onBlur);}
+  update(live){
+    // Strict API-driven capability check; never hardcoded by model, name or serial.
+    const a=this.card._hass?.states?.[this.card._config?.entity]?.attributes||{};
+    const matched=a.ezviz_app_integration_version===VERSION;
+    const supported=matched&&a.ezviz_app_talk_supported===true;
+    const mode=supported&&['full_duplex','half_duplex'].includes(a.ezviz_app_talk_mode)?a.ezviz_app_talk_mode:(supported?'full_duplex':'none');
+    const changed=supported!==this.supported||mode!==this.mode;
+    this.supported=supported;this.mode=mode;
+    if(changed&&this.tx)this.stop('capability_changed');
+    const available=supported&&!this.card._pip&&!this.stage.classList.contains('native-fullscreen');
+    this.button.hidden=!available;
+    this.button.disabled=this.starting;
+    if(this.tx&&(!available||!live))this.stop('unavailable');
+    if(this.tx&&this.active&&matched&&a.ezviz_app_talk_state==='idle'&&performance.now()-this.tx.startedPerf>1500){
+      const err=a.ezviz_app_talk_error;
+      this.stop('remote_ended',err==='max_duration'?'已达到单次对讲时长上限 (60秒)':err==='idle_timeout'?'对讲空闲超时已自动挂断':'对讲已结束');
+    }
+    this._renderButton();
+  }
+  _renderButton(){
+    const on=this.active||this.starting;
+    const label=this.starting?'正在连接对讲…':this.active?'结束语音对讲':'开启语音对讲';
+    this.button.title=label;this.button.setAttribute('aria-label',label);
+    this.button.setAttribute('aria-pressed',String(on));
+    this.badge.hidden=!this.active;
+  }
+  async toggle(){
+    if(this.active||this.starting){this.stop('user');this.card._scheduleHide(3000);return;}
+    await this.start();
+  }
+  async start(){
+    if(!this.supported||this.active||this.starting||!this.stage.classList.contains('live')||this.card._pipBlocksControls())return;
+    if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia){
+      this.card._toast('浏览器限制：语音对讲需通过 HTTPS 安全连接访问');return;
+    }
+    const entity=this.card._config?.entity,hass=this.card._hass;
+    if(!entity||!hass)return;
+    const viewer=crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
+    const tx={entity,hass,viewer,ended:false,stream:null,ctx:null,source:null,node:null,sink:null,
+      tick:null,watchdog:null,startedPerf:performance.now(),targetRate:8000,restoreMute:null,inFlight:0,pcmAcc:[],accLen:0};
+    this.tx=tx;this.starting=true;this._renderButton();clearTimeout(this.card._hideTimer);
+    try{
+      const media=await bounded(navigator.mediaDevices.getUserMedia({
+        audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1}
+      }),12000);
+      if(this.tx!==tx||tx.ended){for(const tr of media.getTracks())tr.stop();return;}
+      tx.stream=media;
+      const reply=await bounded(hass.callWS({type:'ezviz_app/talk_start',entity_id:entity,viewer}),14000);
+      if(this.tx!==tx||tx.ended)return;
+      tx.targetRate=reply?.sample_rate===16000?16000:8000;
+      const maxSec=Number.isInteger(reply?.max_seconds)&&reply.max_seconds>0?reply.max_seconds:60;
+      await this._startCapture(tx);
+      if(this.tx!==tx||tx.ended)return;
+      this.starting=false;this.active=true;tx.startedPerf=performance.now();
+      // Half-duplex mutes camera speaker while transmitting to prevent acoustic feedback;
+      // Full-duplex enables camera audio if muted so two-way conversation works immediately.
+      const v=this.card._media;
+      if(v){
+        if(this.mode==='half_duplex'&&!v.muted){tx.restoreMute=false;v.muted=true;if(this.card._view)this.card._view.muted=true;}
+        else if(this.mode==='full_duplex'&&v.muted&&this.card._diag?.attributes?.ezviz_app_audio_output_enabled!==false){
+          this.card._soundMuted=false;v.muted=false;if(this.card._view)this.card._view.muted=false;this.card._updateSound();
+        }
+      }
+      this._updateClock(0);
+      tx.tick=setInterval(()=>{
+        if(this.tx!==tx||tx.ended)return;
+        const sec=Math.floor((performance.now()-tx.startedPerf)/1000);
+        this._updateClock(sec);
+      },500);
+      tx.watchdog=setTimeout(()=>{
+        if(this.tx===tx)this.stop('max_duration','已达到单次对讲时长上限');
+      },maxSec*1000);
+      this._renderButton();
+      this.card._scheduleHide(3000);
+    }catch(err){
+      if(this.tx!==tx)return;
+      const code=String(err?.code||''),name=String(err?.name||'');
+      const msg=name==='NotAllowedError'||name==='PermissionDeniedError'?'麦克风权限被拒绝，请在浏览器设置中允许麦克风':
+        name==='NotFoundError'?'未检测到可用的麦克风设备':
+        code==='busy'?'其他用户正在对讲中，请稍后再试':
+        code==='unauthorized'?'当前账号无对讲控制权限':
+        code==='not_supported'?'该设备不支持语音对讲':
+        '对讲连接失败，请稍后重试';
+      this.stop('error',msg);
+    }
+  }
+  _updateClock(sec){
+    const m=String(Math.floor(sec/60)).padStart(2,'0'),s=String(sec%60).padStart(2,'0');
+    this.timerEl.textContent=(this.mode==='half_duplex'?'对讲中 ':'通话中 ')+m+':'+s;
+  }
+  async _startCapture(tx){
+    const Ctx=window.AudioContext||window.webkitAudioContext;
+    if(typeof Ctx!=='function')throw Error('audio_context_unavailable');
+    let ctx;
+    try{ctx=new Ctx({sampleRate:tx.targetRate,latencyHint:'interactive'});}catch(_){ctx=new Ctx();}
+    tx.ctx=ctx;
+    if(ctx.state==='suspended')await ctx.resume();
+    const src=ctx.createMediaStreamSource(tx.stream);
+    const sink=ctx.createGain();sink.gain.value=0;sink.connect(ctx.destination);
+    tx.source=src;tx.sink=sink;
+    const onFloat=input=>this._pushFloatFrame(tx,input,ctx.sampleRate);
+    if(ctx.audioWorklet&&typeof Blob==='function'&&typeof URL?.createObjectURL==='function'){
+      let blobUrl='';
+      try{
+        blobUrl=URL.createObjectURL(new Blob([TALK_WORKLET_CODE],{type:'application/javascript'}));
+        await ctx.audioWorklet.addModule(blobUrl);
+        const node=new AudioWorkletNode(ctx,'ezviz-pcm-capture',{numberOfInputs:1,numberOfOutputs:1,channelCount:1});
+        node.port.onmessage=e=>{if(e.data)onFloat(e.data);};
+        src.connect(node);node.connect(sink);tx.node=node;
+        return;
+      }catch(_){
+      }finally{if(blobUrl)URL.revokeObjectURL(blobUrl);}
+    }
+    const proc=ctx.createScriptProcessor(1024,1,1);
+    proc.onaudioprocess=e=>onFloat(e.inputBuffer.getChannelData(0));
+    src.connect(proc);proc.connect(sink);tx.node=proc;
+  }
+  _pushFloatFrame(tx,floatData,inRate){
+    if(this.tx!==tx||tx.ended||!floatData?.length)return;
+    const outRate=tx.targetRate;
+    let outLen=floatData.length;
+    let pcm;
+    if(inRate===outRate){
+      pcm=new Int16Array(outLen);
+      for(let i=0;i<outLen;i++){
+        const s=Math.max(-1,Math.min(1,floatData[i]));
+        pcm[i]=s<0?s*32768:s*32767;
+      }
+    }else{
+      const ratio=inRate/outRate;
+      outLen=Math.max(1,Math.round(floatData.length/ratio));
+      pcm=new Int16Array(outLen);
+      for(let i=0;i<outLen;i++){
+        const pos=i*ratio,idx=Math.floor(pos),frac=pos-idx;
+        const a=floatData[Math.min(idx,floatData.length-1)];
+        const b=floatData[Math.min(idx+1,floatData.length-1)];
+        const s=Math.max(-1,Math.min(1,a+(b-a)*frac));
+        pcm[i]=s<0?s*32768:s*32767;
+      }
+    }
+    tx.pcmAcc.push(pcm);tx.accLen+=pcm.length;
+    // Batch ~100 ms per WebSocket frame (800 samples @ 8 kHz, 1600 @ 16 kHz)
+    const batchSamples=outRate===16000?1600:800;
+    if(tx.accLen<batchSamples)return;
+    const merged=new Int16Array(tx.accLen);
+    let offset=0;
+    for(const part of tx.pcmAcc){merged.set(part,offset);offset+=part.length;}
+    tx.pcmAcc=[];tx.accLen=0;
+    if(tx.inFlight>=3)return;
+    tx.inFlight++;
+    const b64=pcm16ToBase64(merged);
+    tx.hass.callWS({type:'ezviz_app/talk_audio',entity_id:tx.entity,viewer:tx.viewer,pcm_b64:b64,sample_rate:outRate})
+      .catch(err=>{
+        if(this.tx===tx&&!tx.ended&&err?.code==='not_active')this.stop('remote_ended','对讲连接已断开');
+      })
+      .finally(()=>{tx.inFlight=Math.max(0,tx.inFlight-1);});
+  }
+  stop(reason='user',toastMessage=''){
+    const tx=this.tx;
+    this.tx=null;this.active=false;this.starting=false;
+    if(tx){
+      tx.ended=true;
+      clearInterval(tx.tick);clearTimeout(tx.watchdog);
+      try{if(tx.node?.port)tx.node.port.onmessage=null;tx.node?.disconnect?.();}catch(_){}
+      try{tx.source?.disconnect?.();tx.sink?.disconnect?.();}catch(_){}
+      try{if(tx.ctx&&tx.ctx.state!=='closed')void tx.ctx.close().catch(()=>{});}catch(_){}
+      if(tx.stream){for(const tr of tx.stream.getTracks()){try{tr.stop();}catch(_){}}}
+      if(tx.restoreMute===false&&this.card._media){
+        this.card._media.muted=false;if(this.card._view)this.card._view.muted=false;
+      }
+      void tx.hass.callWS({type:'ezviz_app/talk_stop',entity_id:tx.entity,viewer:tx.viewer}).catch(()=>{});
+    }
+    this._renderButton();
+    if(toastMessage)this.card._toast(toastMessage);
+  }
+}
+
 class EzvizCameraCard extends HTMLElement {
   constructor() {
     super();
@@ -605,7 +819,7 @@ class EzvizCameraCard extends HTMLElement {
     };
     this._onVisibility = () => {
       if (document.hidden) {
-        this._closeQuality();this._ptz.close();
+        this._closeQuality();this._ptz.close();this._talk.stop('hidden');
         if (this._mobile && this._isPlaying && !this._isPresented()) this._suspend();
       } else {
         this._lastAdvance=performance.now();
@@ -628,6 +842,7 @@ class EzvizCameraCard extends HTMLElement {
     stage.addEventListener('pointerleave', e => {if(e.pointerType==='mouse')this._scheduleHide(800);});
     this._zoom = new VideoViewportGesture(this, stage, this._q('.video'), this._q('.gesture-surface'));
     this._ptz = new PtzOverlay(this,stage,this._q('.gesture-surface'));
+    this._talk = new TalkOverlay(this,stage);
     this._q('#quality').addEventListener('click',()=>void this._toggleQuality());
     stage.addEventListener('pointerdown',e=>{
       if(this._qualityOpen&&!e.composedPath().includes(this._q('#quality-anchor')))this._closeQuality();
@@ -798,13 +1013,13 @@ class EzvizCameraCard extends HTMLElement {
         if(!this._offscreen){this._resumeIfVisible();this._maybeAutoplay();}
       },{threshold:[0,.03]});this._intersection.observe(this);
     }
-    this._zoom.connect();this._ptz.connect();
+    this._zoom.connect();this._ptz.connect();this._talk.connect();
     if(typeof ResizeObserver==='function'){this._qualityResize=new ResizeObserver(()=>this._sizeQualityMenu());this._qualityResize.observe(this._q('.viewport'));}
     this._maybeAutoplay();
   }
   disconnectedCallback(){
     this._qualityResize?.disconnect();this._qualityResize=null;
-    this._ptz.disconnect();this._zoom.disconnect();
+    this._talk.disconnect();this._ptz.disconnect();this._zoom.disconnect();
     window.removeEventListener('location-changed',this._onRoute);window.removeEventListener('popstate',this._onRoute);
     window.removeEventListener('pagehide',this._onPageHide);
     document.removeEventListener('visibilitychange',this._onVisibility);
@@ -971,7 +1186,7 @@ class EzvizCameraCard extends HTMLElement {
     this._clearPiPRequest();this._clearFullscreenReturn();this._fullIntent=null;
     this._q('.viewport').dataset.pip='inactive';
     clearInterval(this._timer);this._timer=null;
-    this._closeQuality();this._ptz.close();this._zoom.reset();
+    this._closeQuality();this._ptz.close();this._talk.stop('view_closed');this._zoom.reset();
     const media=this._media;this._unbindMedia();
     try{if(media?.webkitPresentationMode&&media.webkitPresentationMode!=='inline')media.webkitSetPresentationMode('inline');}catch(_){}
     try{if(media&&document.pictureInPictureElement===media)void document.exitPictureInPicture().catch(()=>{});}catch(_){}
@@ -981,7 +1196,7 @@ class EzvizCameraCard extends HTMLElement {
     this._q('.video')?.replaceChildren();
   }
   _fail(message){this._stop('failure');this._status=message;this._updateStatus();}
-  get playbackDiagnostics(){return {entity:this._config?.entity,playing:this._isPlaying,mode:this._activePlayer,ready:this._ready,first_frame_ms:this._firstFrameMs,recoveries:this._recoveries,audio_recovery_attempts:this._audioRecoveryAttempts||0,audio_recovery_state:this._audioRecoveryState||'idle',rtc_audio_tracks:this._rtcAudioStatus().tracks,rtc_audio_direction:this._rtcAudioStatus().direction,fps:this._fps??null,media_advance:this._mediaAdvance??null,attempts:this._attempts.map(x=>({...x})),ptz_open:this._ptz.opened,ptz_directions:[...this._ptz.allowed],digital_zoom:this._zoom.scale,digital_pan:{x:this._zoom.x,y:this._zoom.y},resolution:this._media?`${this._media.videoWidth}x${this._media.videoHeight}`:null,rtc_state:this._view?.pc?.connectionState||null,muted:this._media?.muted??null};}
+  get playbackDiagnostics(){return {entity:this._config?.entity,playing:this._isPlaying,mode:this._activePlayer,ready:this._ready,first_frame_ms:this._firstFrameMs,recoveries:this._recoveries,audio_recovery_attempts:this._audioRecoveryAttempts||0,audio_recovery_state:this._audioRecoveryState||'idle',rtc_audio_tracks:this._rtcAudioStatus().tracks,rtc_audio_direction:this._rtcAudioStatus().direction,fps:this._fps??null,media_advance:this._mediaAdvance??null,attempts:this._attempts.map(x=>({...x})),ptz_open:this._ptz.opened,ptz_directions:[...this._ptz.allowed],talk_supported:this._talk.supported,talk_mode:this._talk.mode,talk_active:this._talk.active,digital_zoom:this._zoom.scale,digital_pan:{x:this._zoom.x,y:this._zoom.y},resolution:this._media?`${this._media.videoWidth}x${this._media.videoHeight}`:null,rtc_state:this._view?.pc?.connectionState||null,muted:this._media?.muted??null};}
   _updateStatus(){
     const stage=this._q('.viewport');if(!stage)return;
     const v=this._findVideo(this._view);
@@ -1005,6 +1220,7 @@ class EzvizCameraCard extends HTMLElement {
     this._q('.spinner').hidden=state!=='loading';
     if(!live){this._closeQuality();stage.classList.remove('controls-visible');this._zoom.cancel();}
     this._ptz.update(live);
+    this._talk.update(live);
   }
   _bindMedia(){
     const v=this._findVideo(this._view);if(v===this._media)return;
@@ -1320,6 +1536,7 @@ class EzvizCameraCard extends HTMLElement {
     s.classList.toggle('fullscreen-active',full);this._q('.pip-placeholder').hidden=!this._pip;
     s.classList.toggle('native-fullscreen',!!(this._nativeFull||v?.webkitDisplayingFullscreen||v?.webkitPresentationMode==='fullscreen'));
     this._ptz.close();this._zoom.cancel();this._zoom.clamp();
+    if(this._pip||this.shadowRoot.querySelector('.viewport')?.classList.contains('native-fullscreen'))this._talk.stop('presentation');
     const p=this._q('#pip'),f=this._q('#fullscreen');p.title=this._pip?'退出画中画':'画中画';p.setAttribute('aria-label',p.title);p.setAttribute('aria-pressed',String(this._pip));
     f.title=full?'退出全屏':'全屏';f.setAttribute('aria-label',f.title);f.setAttribute('aria-pressed',String(full));
     f.querySelector('svg').innerHTML=full?'<path d="M8 3v5H3"/><path d="M16 3v5h5"/><path d="M21 16h-5v5"/><path d="M3 16h5v5"/>':'<path d="M3 8V5a2 2 0 0 1 2-2h3"/><path d="M16 3h3a2 2 0 0 1 2 2v3"/><path d="M21 16v3a2 2 0 0 1-2 2h-3"/><path d="M8 21H5a2 2 0 0 1-2-2v-3"/>';

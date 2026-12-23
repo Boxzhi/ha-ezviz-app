@@ -21,6 +21,7 @@ from .stream import CameraSession, EzvizAppLiveView
 from .go2rtc import Go2rtcBridge, BridgeError
 from .cn_client import list_cn_cameras
 from .cn_ptz import PtzController, send_ptz
+from .cn_talk import MAX_PCM_CHUNK_BYTES, TalkController
 from .cn_quality_control import quality_transaction
 from .cn_quality import mapped_stream
 from .session_manager import AccountSession
@@ -144,6 +145,99 @@ async def _send_camera_ptz(hass, runtime, direction, action):
         runtime.data["serial"], int(runtime.data["channel"]), direction, action, updated)
 
 
+def _valid_viewer_id(viewer) -> bool:
+    return isinstance(viewer, str) and 16 <= len(viewer) <= 96 and viewer.isascii() and viewer.replace("-", "").isalnum()
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "ezviz_app/talk_start",
+    vol.Required("entity_id"): str,
+    vol.Required("viewer"): str,
+})
+@websocket_api.async_response
+async def _talk_start(hass, connection, msg):
+    entity = msg["entity_id"]
+    if not connection.user.permissions.check_entity(entity, POLICY_CONTROL):
+        connection.send_error(msg["id"], "unauthorized", "Camera talk denied")
+        return
+    viewer = msg["viewer"]
+    if not _valid_viewer_id(viewer):
+        connection.send_error(msg["id"], "invalid_format", "Invalid viewer")
+        return
+    session = _session_for_entity(hass, entity)
+    controller = getattr(session, "talk", None)
+    if controller is None or not controller.supported:
+        connection.send_error(msg["id"], "not_supported", "Talk unavailable")
+        return
+    ok, result = await controller.start((connection.user.id, viewer), connection)
+    if ok:
+        connection.send_result(msg["id"], result)
+    else:
+        connection.send_error(msg["id"], str(result), "Talk " + str(result))
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "ezviz_app/talk_audio",
+    vol.Required("entity_id"): str,
+    vol.Required("viewer"): str,
+    vol.Required("pcm_b64"): str,
+    vol.Optional("sample_rate", default=8000): vol.In((8000, 16000)),
+})
+@websocket_api.async_response
+async def _talk_audio(hass, connection, msg):
+    import base64
+    import binascii
+    entity = msg["entity_id"]
+    if not connection.user.permissions.check_entity(entity, POLICY_CONTROL):
+        connection.send_error(msg["id"], "unauthorized", "Camera talk denied")
+        return
+    viewer = msg["viewer"]
+    if not _valid_viewer_id(viewer):
+        connection.send_error(msg["id"], "invalid_format", "Invalid viewer")
+        return
+    encoded = msg["pcm_b64"]
+    if not isinstance(encoded, str) or not 4 <= len(encoded) <= (MAX_PCM_CHUNK_BYTES * 4 // 3 + 8):
+        connection.send_error(msg["id"], "invalid_format", "Invalid audio chunk")
+        return
+    try:
+        pcm = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error):
+        connection.send_error(msg["id"], "invalid_format", "Invalid audio encoding")
+        return
+    if not pcm or len(pcm) > MAX_PCM_CHUNK_BYTES or len(pcm) % 2 != 0:
+        connection.send_error(msg["id"], "invalid_format", "Invalid PCM size")
+        return
+    session = _session_for_entity(hass, entity)
+    controller = getattr(session, "talk", None)
+    if controller is None:
+        connection.send_error(msg["id"], "not_supported", "Talk unavailable")
+        return
+    ok, reason = controller.send_audio((connection.user.id, viewer), pcm, int(msg["sample_rate"]))
+    if ok:
+        connection.send_result(msg["id"], {"state": "talking"})
+    else:
+        connection.send_error(msg["id"], reason, "Talk " + reason)
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "ezviz_app/talk_stop",
+    vol.Required("entity_id"): str,
+    vol.Required("viewer"): str,
+})
+@websocket_api.async_response
+async def _talk_stop(hass, connection, msg):
+    # Always allow stopping the caller's own talk session even if permission changed.
+    viewer = msg["viewer"]
+    if not _valid_viewer_id(viewer):
+        connection.send_error(msg["id"], "invalid_format", "Invalid viewer")
+        return
+    session = _session_for_entity(hass, msg["entity_id"])
+    controller = getattr(session, "talk", None)
+    if controller is not None:
+        await controller.stop((connection.user.id, viewer))
+    connection.send_result(msg["id"], {"state": "idle"})
+
+
 def _quality_public(session, result):
     return {"status": result["status"], "snapshot": result.get("snapshot"),
             "revision": session.quality_revision}
@@ -225,6 +319,9 @@ async def async_setup(hass, config):
     websocket_api.async_register_command(hass, _release_playback)
     websocket_api.async_register_command(hass, _ptz)
     websocket_api.async_register_command(hass, _quality)
+    websocket_api.async_register_command(hass, _talk_start)
+    websocket_api.async_register_command(hass, _talk_audio)
+    websocket_api.async_register_command(hass, _talk_stop)
     hass.http.register_view(EzvizAppLiveView())
     await hass.http.async_register_static_paths([
         StaticPathConfig(f"/{DOMAIN}/static", str(Path(__file__).parent / "frontend"), False)
@@ -236,6 +333,8 @@ async def async_setup(hass, config):
         for session in sessions:
             if getattr(session, "ptz", None):
                 await session.ptz.close()
+            if getattr(session, "talk", None):
+                await session.talk.close()
             async with session.quality_lock:
                 await session.close()
         await bridge.close()
@@ -294,6 +393,9 @@ async def async_setup_entry(hass, entry):
                     merged[key] = found[key]
             # Capability is fresh, channel-scoped and never persisted as a guess.
             merged["ptz_directions"] = found.get("ptz_by_channel", {}).get(str(device["channel"]), [])
+            talk_cap = found.get("talk_by_channel", {}).get(str(device["channel"])) or {"supported": False, "mode": "none"}
+            merged["talk_supported"] = bool(talk_cap.get("supported"))
+            merged["talk_mode"] = str(talk_cap.get("mode") or "none") if merged["talk_supported"] else "none"
             runtime = camera_runtime_entry(entry, merged, account)
             if runtime.entry_id in hass.data[DOMAIN]:
                 raise ConfigEntryNotReady("Duplicate camera identity")
@@ -301,6 +403,28 @@ async def async_setup_entry(hass, entry):
             allowed = merged["ptz_directions"]
             session.ptz = PtzController(allowed, lambda direction, action, rt=runtime:
                 _send_camera_ptz(hass, rt, direction, action)) if allowed else None
+            ffmpeg_bin = "ffmpeg"
+            try:
+                from homeassistant.components.ffmpeg import get_ffmpeg_manager
+                ffmpeg_bin = getattr(get_ffmpeg_manager(hass), "binary", None) or "ffmpeg"
+            except Exception:
+                pass
+            def _notify_session_status(s=session):
+                if callable(s.on_status):
+                    s.on_status()
+                for listener in tuple(s.status_listeners):
+                    listener()
+            session.talk = TalkController(
+                hass,
+                supported=merged["talk_supported"],
+                mode=merged["talk_mode"],
+                serial=merged["serial"],
+                channel=int(merged["channel"]),
+                credentials_fn=lambda rt=runtime: _credentials(rt),
+                refresh_fn=lambda failed_sid, acc=account: acc.refresh(failed_sid) == "refreshed",
+                ffmpeg_bin=ffmpeg_bin,
+                on_status=_notify_session_status,
+            ) if merged["talk_supported"] else None
             hass.data[DOMAIN][runtime.entry_id] = session
             created.append(session)
         await hass.config_entries.async_forward_entry_setups(entry, ["camera", "sensor"])
@@ -309,6 +433,8 @@ async def async_setup_entry(hass, entry):
             hass.data[DOMAIN].pop(session.entry.entry_id, None)
             if getattr(session, "ptz", None):
                 await session.ptz.close()
+            if getattr(session, "talk", None):
+                await session.talk.close()
             await session.close()
         raise
     hass.data.setdefault(ACCOUNTS_KEY, {})[entry.entry_id] = account
@@ -353,6 +479,8 @@ async def async_unload_entry(hass, entry):
         hass.data[DOMAIN].pop(owner, None)
         if getattr(session, "ptz", None):
             await session.ptz.close()
+        if getattr(session, "talk", None):
+            await session.talk.close()
         async with session.quality_lock:
             await session.close()
         await hass.data[BRIDGE_KEY].revoke(owner)

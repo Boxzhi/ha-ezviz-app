@@ -13,7 +13,7 @@ with sync_playwright() as pw:
     page.add_script_tag(content=(root/"ezviz-camera-card.js").read_text())
     page.evaluate("""() => {
       window.a=document.createElement('ezviz-camera-card');document.body.append(a);
-      a._config={entity:'camera.a'};a._hass={states:{'camera.a':{attributes:{ezviz_app_integration_version:'1.4.8',ezviz_app_ptz_directions:['UP','DOWN','LEFT','RIGHT']}}}};
+      a._config={entity:'camera.a'};a._hass={states:{'camera.a':{attributes:{ezviz_app_integration_version:'1.4.9',ezviz_app_ptz_directions:['UP','DOWN','LEFT','RIGHT']}}}};
       a._isPlaying=true;a._ready=true;a._generation=1;a._offscreen=false;
       window.v=document.createElement('video');window.paused=false;window.plays=0;window.rejectPlay=false;window.deferPlay=false;
       Object.defineProperties(v,{videoWidth:{value:1280},videoHeight:{value:720},readyState:{value:4},paused:{get:()=>paused},
