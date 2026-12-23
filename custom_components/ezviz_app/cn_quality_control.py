@@ -28,14 +28,14 @@ def read_quality(client, serial, channel):
     return snapshot, camera_id
 
 
-def quality_transaction(token, serial, channel, target=None):
+def quality_transaction(token, serial, channel, target=None, on_token_updated=None):
     """One read or one write plus bounded readback. Return only sanitized data."""
     from .cn_client import make_cn_client
     c = None
     before = None
     attempted = False
     try:
-        c = make_cn_client(token, timeout=5)
+        c = make_cn_client(token, timeout=5, on_token_updated=on_token_updated)
         before, rid = read_quality(c, serial, channel)
         if target is None:
             return {"status": "read", "snapshot": before}

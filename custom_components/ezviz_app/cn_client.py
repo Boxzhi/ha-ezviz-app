@@ -495,8 +495,12 @@ def normalize_resources(payload: dict) -> dict:
     return out
 
 
-def make_cn_client(token: dict, *, timeout: float = 15):
-    """Build a per-playback app client with CN path adaptation only."""
+def make_cn_client(token: dict, *, timeout: float = 15, on_token_updated=None):
+    """Build a per-playback app client with CN path adaptation only.
+
+    ``on_token_updated`` receives credentials rotated by a vendor-side refresh
+    so the account session manager can persist them (newer pyezvizapi only).
+    """
     from pyezvizapi.client import EzvizClient
 
     class _CnClient(EzvizClient):
@@ -530,9 +534,14 @@ def make_cn_client(token: dict, *, timeout: float = 15):
     # Newer pyezvizapi validates installation identity at construction. Use
     # the same saved feature code as the CN login, never generate a new one
     # for a saved session. Older releases may lack the keyword.
-    if "feature_code" in inspect.signature(EzvizClient.__init__).parameters:
+    parameters = inspect.signature(EzvizClient.__init__).parameters
+    if "feature_code" in parameters:
         kwargs["feature_code"] = str(token.get("feature_code") or _feature_code())
+    if on_token_updated is not None and "on_token_updated" in parameters:
+        kwargs["on_token_updated"] = on_token_updated
     client = _CnClient(**kwargs)
+    # The session this client started with, to detect concurrent rotation.
+    client._ezviz_session_id = str(token["session_id"])
     client._session.headers.update({
         "appId": "ys7", "clientType": "1", "featureCode": str(token.get("feature_code") or _feature_code()),
         "sessionId": str(token["session_id"]),
@@ -638,9 +647,9 @@ def camera_metadata(result):
     return list(devices.values())
 
 
-def list_cn_cameras(token: dict) -> list[dict]:
+def list_cn_cameras(token: dict, on_token_updated=None) -> list[dict]:
     """Read existing resource interface; do not wake cameras or modify settings."""
-    client = make_cn_client(token)
+    client = make_cn_client(token, on_token_updated=on_token_updated)
     try:
         from .cn_ptz import ptz_by_channel
         payload = client._api_get_pagelist(page_filter="VTM", limit=50)

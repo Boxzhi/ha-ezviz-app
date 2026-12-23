@@ -422,6 +422,9 @@ class CameraSession:
     cloud_http_status: int | None = None
     cloud_http_error_kind: str = "none"
     cloud_probe_state: str = "not_needed"
+    # not_needed | refreshed (auto-recovered) | rejected (needs reauth) |
+    # temporary | recent | unmanaged. Only rejected/unmanaged request reauth.
+    auth_refresh_state: str = "not_needed"
     cloud_probe_selected: str = "original"
     cloud_probe_results: list[dict] = field(default_factory=list)
     cloud_session_flags: dict[str, bool] = field(default_factory=dict)
@@ -738,12 +741,46 @@ class CameraSession:
             return True
 
     def _native_client(self):
-        """Use a stored App session; never request an Open Platform token."""
+        """Use the account's shared, self-refreshing App session."""
         from .cn_client import make_cn_client
-        client = make_cn_client(self.entry.data["token"])
+        account = getattr(self.entry, "account_session", None)
+        client = account.client() if account is not None else make_cn_client(self.entry.data["token"])
         client._ezviz_probe_permit = self._acquire_cloud_probe
         client._ezviz_auto_quality_stream = True
         return client
+
+    def _refresh_after_auth_failure(self, client, err):
+        """Blocking: refresh an expired App session once; return a retry client.
+
+        The CN resource API answers an expired session with HTTP 500 (and the
+        comparison probes with 401), which pyezvizapi never treats as expiry.
+        Only a refresh rejected by the cloud keeps the reauth-required state.
+        """
+        status = getattr(client, "_ezviz_bootstrap_http_status", None)
+        if status is None:
+            status = safe_cloud_http_status(err)
+        probe = getattr(client, "_ezviz_probe_state", None)
+        auth_like = (probe == "needs_auth_verification" or status in (401, 403)
+                     or type(err).__name__ in ("EzvizAuthTokenExpired", "EzvizAuthVerificationCode"))
+        if not auth_like and status != 500:
+            return None
+        account = getattr(self.entry, "account_session", None)
+        if account is None:
+            if auth_like:
+                self.auth_refresh_state = "unmanaged"
+            return None
+        from .session_manager import REFRESHED, REJECTED
+        result = account.refresh(getattr(client, "_ezviz_session_id", None))
+        if result == REFRESHED:
+            self.auth_refresh_state = "refreshed"
+            self.cloud_probe_state = "not_needed"
+            return self._native_client()
+        if auth_like:
+            self.auth_refresh_state = result
+            if result != REJECTED and probe == "needs_auth_verification":
+                # Not proven: do not make the card demand reauthentication.
+                client._ezviz_probe_state = f"session_refresh_{result}"
+        return None
 
     async def frames(self) -> AsyncGenerator[bytes,None]:
         """Each new reader starts at the next keyframe; closes on disconnect."""
@@ -890,6 +927,7 @@ class CameraSession:
                 return False
 
         def reader():
+            nonlocal client
             stream = None
             stage = "bootstrap"
             try:
@@ -929,10 +967,27 @@ class CameraSession:
                         and profile.metadata_source == "resource_vtm"
                         and profile.client_type in (1, 3)):
                     self.vtm_wire_profile = "native_app_login_ios_pending" if profile.terminal_profile == "login_ios" else "native_app_android_pending"
-                stream = open_cn_vtm_stream(
-                    client, serial, profile, timeout=STREAM_WAKE_TIMEOUT,
-                    socket_factory=metered_factory,
-                )
+                try:
+                    stream = open_cn_vtm_stream(
+                        client, serial, profile, timeout=STREAM_WAKE_TIMEOUT,
+                        socket_factory=metered_factory,
+                    )
+                except Exception as bootstrap_error:
+                    if done.is_set():
+                        raise
+                    retry = self._refresh_after_auth_failure(client, bootstrap_error)
+                    if retry is None:
+                        raise
+                    with contextlib.suppress(Exception):
+                        client.close_session()
+                    client = retry
+                    client._ezviz_probe_cancelled = done.is_set
+                    stream = open_cn_vtm_stream(
+                        client, serial, profile, timeout=STREAM_WAKE_TIMEOUT,
+                        socket_factory=metered_factory,
+                    )
+                if self.auth_refresh_state not in ("refreshed", "not_needed"):
+                    self.auth_refresh_state = "not_needed"
                 # A cancelled bootstrap must not leave a newly opened socket alive.
                 holder.append(stream)
                 if done.is_set():

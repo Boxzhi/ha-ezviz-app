@@ -205,7 +205,7 @@ async def test_entrypoints():
     r=await fresh.async_step_devices({'devices':['DUMMYCAM123','DUMMYCAM456']});assert r['step_id']=='camera'
     r=await fresh.async_step_camera({'channel':1,'verify_code':'CODE1'});assert r['step_id']=='camera'
     r=await fresh.async_step_camera({'channel':2,'verify_code':'CODE2'});assert r['type']=='create_entry'
-    assert set(r['data'])=={'username','token'} and set(r['options'])=={'devices'}
+    assert set(r['data'])=={'username','token','token_refreshed_at'} and set(r['options'])=={'devices'}
     assert [d['serial'] for d in r['options']['devices']]==['DUMMYCAM123','DUMMYCAM456']
     assert [d['channel'] for d in r['options']['devices']]==[1,2]
     assert fresh._token is None and fresh.new_unique_id.startswith('cn:')

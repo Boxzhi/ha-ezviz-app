@@ -23,10 +23,20 @@ from .cn_client import list_cn_cameras
 from .cn_ptz import PtzController, send_ptz
 from .cn_quality_control import quality_transaction
 from .cn_quality import mapped_stream
+from .session_manager import AccountSession
 
 _LOGGER = logging.getLogger(__name__)
 CARD_URL = f"/{DOMAIN}/static/ezviz-camera-card.js"
 BRIDGE_KEY = DOMAIN + "_bridge"
+ACCOUNTS_KEY = DOMAIN + "_accounts"
+
+
+def _credentials(runtime):
+    """Freshest saved session plus the persistence callback for this camera."""
+    account = getattr(runtime, "account_session", None)
+    if account is not None:
+        return account.token(), account.token_updated
+    return runtime.account_entry.data["token"], None
 
 
 def _sessions(hass, entry):
@@ -129,8 +139,9 @@ async def _ptz(hass, connection, msg):
 
 
 async def _send_camera_ptz(hass, runtime, direction, action):
-    return await hass.async_add_executor_job(send_ptz, runtime.account_entry.data["token"],
-        runtime.data["serial"], int(runtime.data["channel"]), direction, action)
+    token, updated = _credentials(runtime)
+    return await hass.async_add_executor_job(send_ptz, token,
+        runtime.data["serial"], int(runtime.data["channel"]), direction, action, updated)
 
 
 def _quality_public(session, result):
@@ -145,8 +156,9 @@ async def _quality_run(hass, session, target):
             return {"status": "unavailable", "snapshot": None, "revision": session.quality_revision}
         session.quality_switching = target is not None
         try:
-            result = await hass.async_add_executor_job(quality_transaction, session.entry.account_entry.data["token"],
-                session.entry.data["serial"], int(session.entry.data["channel"]), target)
+            token, updated = _credentials(session.entry)
+            result = await hass.async_add_executor_job(quality_transaction, token,
+                session.entry.data["serial"], int(session.entry.data["channel"]), target, updated)
             snap = result.get("snapshot")
             active = session.cloud_quality_snapshot
             # Read requests must not overwrite the active stream's diagnostics.
@@ -246,11 +258,12 @@ async def async_setup(hass, config):
     return True
 
 
-def camera_runtime_entry(entry, device):
+def camera_runtime_entry(entry, device, account_session=None):
     # Unique account + serial + channel key. No migration or duplicated password.
     identity = f"{entry.entry_id}:{device['serial']}:{device['channel']}"
     return SimpleNamespace(
         entry_id=hashlib.sha256(identity.encode()).hexdigest(), account_entry_id=entry.entry_id, account_entry=entry,
+        account_session=account_session,
         title=device.get("name") or f"萤石摄像头 · {device['serial'][-4:]}",
         data={"token": entry.data["token"], "username": entry.data["username"], **device},
         options=dict(NATIVE_PROFILE),
@@ -264,9 +277,10 @@ async def async_setup_entry(hass, entry):
     devices = entry.options.get("devices", [])
     if not devices:
         raise ConfigEntryNotReady("No cameras configured")
+    account = AccountSession(hass, entry)
     discovered = {}
     try:
-        rows = await hass.async_add_executor_job(list_cn_cameras, entry.data["token"])
+        rows = await hass.async_add_executor_job(list_cn_cameras, account.token(), account.token_updated)
         discovered = {str(item.get("serial") or "").upper(): item for item in rows if isinstance(item, dict)}
     except Exception as err:
         _LOGGER.debug("EZVIZ App: metadata refresh skipped: %s", err)
@@ -280,7 +294,7 @@ async def async_setup_entry(hass, entry):
                     merged[key] = found[key]
             # Capability is fresh, channel-scoped and never persisted as a guess.
             merged["ptz_directions"] = found.get("ptz_by_channel", {}).get(str(device["channel"]), [])
-            runtime = camera_runtime_entry(entry, merged)
+            runtime = camera_runtime_entry(entry, merged, account)
             if runtime.entry_id in hass.data[DOMAIN]:
                 raise ConfigEntryNotReady("Duplicate camera identity")
             session = CameraSession(hass, runtime)
@@ -297,11 +311,18 @@ async def async_setup_entry(hass, entry):
                 await session.ptz.close()
             await session.close()
         raise
+    hass.data.setdefault(ACCOUNTS_KEY, {})[entry.entry_id] = account
+    account.async_start()
+    entry.async_on_unload(account.async_stop)
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     return True
 
 
 async def _async_options_updated(hass, entry):
+    account = hass.data.get(ACCOUNTS_KEY, {}).get(entry.entry_id)
+    if account is not None and dict(entry.options) == account.options_snapshot:
+        # Only saved credentials changed (session refresh): never reload.
+        return
     if not await hass.config_entries.async_reload(entry.entry_id):
         return
     # Remove only registry records for deleted cameras owned by this account.
@@ -324,6 +345,9 @@ async def _async_options_updated(hass, entry):
 async def async_unload_entry(hass, entry):
     if not await hass.config_entries.async_unload_platforms(entry, ["camera", "sensor"]):
         return False
+    account = hass.data.get(ACCOUNTS_KEY, {}).pop(entry.entry_id, None)
+    if account is not None:
+        account.async_stop()
     for session in _sessions(hass, entry):
         owner = session.entry.entry_id
         hass.data[DOMAIN].pop(owner, None)

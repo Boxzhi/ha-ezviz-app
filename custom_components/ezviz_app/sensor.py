@@ -57,6 +57,7 @@ class EzvizAppVideoDiagnostics(SensorEntity):
             "ezviz_app_cloud_probe_results": list(self.session.cloud_probe_results),
             "ezviz_app_last_cloud_probe_results": list(self.session.last_cloud_probe_results),
             "ezviz_app_cloud_session_check": dict(self.session.cloud_session_flags),
+            "ezviz_app_auth_refresh_state": self.session.auth_refresh_state,
             "ezviz_app_received_keyframe": bool(self.session._got_video),
             "ezviz_app_mpegts_output": bool(self.session._got_mpegts),
             "ezviz_app_video_code_configured": bool(

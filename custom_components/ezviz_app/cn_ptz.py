@@ -98,14 +98,14 @@ def response_ok(response):
     return str(code) == "200" or (code is None and str(response.get("resultCode")) == "0")
 
 
-def send_ptz(token, serial, channel, direction, action):
+def send_ptz(token, serial, channel, direction, action, on_token_updated=None):
     """Bounded, isolated client; never auto-login/retry START."""
     from .cn_client import make_cn_client
     if direction not in DIRECTIONS or action not in ("START", "STOP") or not re.fullmatch(r"[A-Za-z0-9]{4,64}", serial) or type(channel) is not int or not 1 <= channel <= 255:
         return False
     client = None
     try:
-        client = make_cn_client(token, timeout=3)
+        client = make_cn_client(token, timeout=3, on_token_updated=on_token_updated)
         reply = client._request_json("PUT", f"/v3/devices/{serial}/ptzControl",
             data={"command": direction, "action": action, "channelNo": channel,
                   "speed": SPEED, "uuid": str(uuid4()), "serial": serial},

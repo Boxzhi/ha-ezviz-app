@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from datetime import datetime, timezone
 import voluptuous as vol
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.core import callback
@@ -144,7 +145,9 @@ class EzvizAppConfigFlow(ConfigFlow, domain=DOMAIN):
                 self._manual = False
                 token, self._token = self._token, None
                 return self.async_create_entry(title=f"EZVIZ App · {self._username[-4:]}",
-                    data={"username": self._username, "token": token}, options={"devices": self._devices})
+                    data={"username": self._username, "token": token,
+                          "token_refreshed_at": datetime.now(timezone.utc).isoformat()},
+                    options={"devices": self._devices})
         return self.async_show_form(step_id="camera", errors=errors,
             data_schema=device_schema(selected, manual=not bool(selected)),
             description_placeholders={"camera": selected or "手动添加"})
@@ -264,7 +267,7 @@ class EzvizAppConfigFlow(ConfigFlow, domain=DOMAIN):
         token = self._token
         self._token = None
         return self.async_update_reload_and_abort(
-            entry, data_updates={"token": token}
+            entry, data_updates={"token": token, "token_refreshed_at": datetime.now(timezone.utc).isoformat()}
         )
 
 

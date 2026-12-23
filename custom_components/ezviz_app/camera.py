@@ -58,6 +58,7 @@ class EzvizAppCamera(HACamera):
             "ezviz_app_cloud_probe_results": list(self.session.cloud_probe_results),
             "ezviz_app_last_cloud_probe_results": list(self.session.last_cloud_probe_results),
             "ezviz_app_cloud_session_check": dict(self.session.cloud_session_flags),
+            "ezviz_app_auth_refresh_state": self.session.auth_refresh_state,
             "ezviz_app_received_keyframe": self.session._got_video,
             "ezviz_app_mpegts_output": self.session._got_mpegts,
             "ezviz_app_image_encrypted": self.session.video_image_encryption,
@@ -164,7 +165,8 @@ class EzvizAppCamera(HACamera):
         if self.session.stage == "stream_error" and (
             self.session.cloud_http_status in (401, 403)
             or self.session.cloud_probe_state == "needs_auth_verification"
-        ):
+        ) and self.session.auth_refresh_state in ("rejected", "unmanaged"):
+            # Reauthenticate only after the cloud rejected a session refresh.
             account = self.entry.account_entry
             pending = self.hass.data.setdefault(DOMAIN + "_reauth_pending", set())
             if account.entry_id not in pending:

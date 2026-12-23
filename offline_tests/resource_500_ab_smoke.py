@@ -287,10 +287,18 @@ def run():
         EzvizAppCamera._status_updated(camera)
         assert not calls
         session.cloud_probe_state = "needs_auth_verification"
+        # v1.4.7: probe auth evidence alone no longer reauthenticates; only a
+        # session refresh rejected by the cloud does.
+        for unproven in ("not_needed", "temporary", "recent", "refreshed"):
+            session.auth_refresh_state = unproven
+            EzvizAppCamera._status_updated(camera)
+            assert not calls, unproven
+        session.auth_refresh_state = "rejected"
         EzvizAppCamera._status_updated(camera)
         other = CameraSession(object(), entry)
         other.stage = "stream_error"
         other.cloud_probe_state = "needs_auth_verification"
+        other.auth_refresh_state = "rejected"
         EzvizAppCamera._status_updated(ns(**{**vars(camera), "session": other}))
         assert calls == [hass]
     assert session._acquire_cloud_probe() is True
