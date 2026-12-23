@@ -38,8 +38,14 @@ TEMPORARY = "temporary"
 _REJECTED_ERRORS = {"EzvizAuthTokenExpired", "EzvizAuthVerificationCode", "RefreshRejected"}
 
 
-def classify_refresh_error(error: BaseException) -> str:
-    """Map a refresh failure to rejected (needs reauth) or temporary."""
+def classify_refresh_error(error: BaseException, *, auth_evidence: bool = False) -> str:
+    """Map a refresh failure to rejected (needs reauth) or temporary.
+
+    Only failures without any HTTP answer (DNS, timeout, connection reset),
+    408/429, or a 5xx without independent proof that the session is already
+    unauthorized stay temporary. The CN API answers invalid sessions with
+    HTTP 500, so a 5xx after the stream proved 401s is treated as rejected.
+    """
     from .cn_client import safe_cloud_http_status
 
     current: BaseException | None = error
@@ -49,7 +55,10 @@ def classify_refresh_error(error: BaseException) -> str:
             return REJECTED
         current = current.__cause__ or current.__context__
         seen += 1
-    if safe_cloud_http_status(error) in (401, 403):
+    status = safe_cloud_http_status(error)
+    if status is None or status in (408, 429):
+        return TEMPORARY
+    if 400 <= status < 500 or auth_evidence:
         return REJECTED
     return TEMPORARY
 
@@ -74,6 +83,8 @@ class AccountSession:
         self._last_success = 0.0
         self.state = "not_refreshed"
         self.last_result_at: str | None = None
+        self.last_http_status: int | None = None
+        self.last_error: str | None = None
         self.options_snapshot = dict(entry.options)
         self._unsubs: list = []
         self._closed = False
@@ -117,7 +128,8 @@ class AccountSession:
         return make_cn_client(self.token(), timeout=timeout, on_token_updated=self.token_updated)
 
     # ---------------------------------------------------------------- refresh
-    def refresh(self, failed_session_id: str | None = None, *, force: bool = False) -> str:
+    def refresh(self, failed_session_id: str | None = None, *, force: bool = False,
+                auth_evidence: bool = False) -> str:
         """Blocking (executor) refresh. Returns refreshed/recent/rejected/temporary."""
         with self._refresh_lock:
             current = self.token()
@@ -138,8 +150,12 @@ class AccountSession:
                     # Rotation succeeded and was saved; a later discovery step failed.
                     self._last_success = time.monotonic()
                     return self._done(REFRESHED)
-                result = classify_refresh_error(error)
-                _LOGGER.warning("EZVIZ App: session refresh %s (%s)", result, type(error).__name__)
+                result = classify_refresh_error(error, auth_evidence=auth_evidence)
+                from .cn_client import safe_cloud_http_status
+                self.last_http_status = safe_cloud_http_status(error)
+                self.last_error = type(error).__name__
+                _LOGGER.warning("EZVIZ App: session refresh %s (%s, http=%s, auth_evidence=%s)",
+                                result, self.last_error, self.last_http_status, auth_evidence)
                 return self._done(result)
             finally:
                 if client is not None:
@@ -150,8 +166,16 @@ class AccountSession:
             # Older pyezvizapi releases lack on_token_updated; read the result.
             self.token_updated(dict(getattr(client, "_token", {}) or {}))
             self._last_success = time.monotonic()
-            _LOGGER.debug("EZVIZ App: session refreshed")
+            self.last_http_status = None
+            self.last_error = None
+            _LOGGER.info("EZVIZ App: session refreshed")
             return self._done(REFRESHED)
+
+    def diagnostics(self) -> dict:
+        """Credential-free refresh status for entity attributes."""
+        return {"state": self.state, "at": self.last_result_at,
+                "http_status": self.last_http_status, "error": self.last_error,
+                "saved_at": self.entry.data.get("token_refreshed_at")}
 
     def _done(self, result: str) -> str:
         self.state = result

@@ -770,7 +770,7 @@ class CameraSession:
                 self.auth_refresh_state = "unmanaged"
             return None
         from .session_manager import REFRESHED, REJECTED
-        result = account.refresh(getattr(client, "_ezviz_session_id", None))
+        result = account.refresh(getattr(client, "_ezviz_session_id", None), auth_evidence=auth_like)
         if result == REFRESHED:
             self.auth_refresh_state = "refreshed"
             self.cloud_probe_state = "not_needed"

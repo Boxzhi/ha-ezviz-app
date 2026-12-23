@@ -84,9 +84,9 @@ class FakeClient:
         time.sleep(FakeClient.delay)
         if self.behaviour == "expired":
             raise EzvizAuthTokenExpired("Token expired; PRIVATE-MUST-NOT-LEAK")
-        if self.behaviour == "http401":
+        if self.behaviour in ("http401", "http500", "http400"):
             cause = Exception("PRIVATE")
-            cause.response = ns(status_code=401)
+            cause.response = ns(status_code=int(self.behaviour[4:]))
             try:
                 raise cause
             except Exception as original:
@@ -149,6 +149,7 @@ async def test_rotation_persisted_and_spent_once():
 async def test_classification_and_reauth_gate():
     loop = asyncio.get_running_loop()
     for behaviour, expected, reauth in (("expired", "rejected", 1), ("http401", "rejected", 1),
+                                        ("http400", "rejected", 1), ("http500", "temporary", 0),
                                         ("network", "temporary", 0)):
         hass = make_hass(loop)
         entry = Entry({"session_id": "S1", "rf_session_id": "R1"})
@@ -160,6 +161,19 @@ async def test_classification_and_reauth_gate():
         assert entry.reauth_starts == reauth, (behaviour, entry.reauth_starts)
         assert entry.data["token"]["session_id"] == "S1" and not hass.updates
         assert account.state == expected
+        if behaviour.startswith("http"):
+            assert account.diagnostics()["http_status"] == int(behaviour[4:])
+    # A 5xx after the stream proved the session unauthorized (CN answers
+    # invalid sessions with 500) must not leave the user without a reauth prompt.
+    hass = make_hass(loop)
+    entry = Entry({"session_id": "S1", "rf_session_id": "R1"})
+    account = sm.AccountSession(hass, entry)
+    reset("http500")
+    with patch.object(cn_client, "make_cn_client", factory):
+        assert account.refresh("S1", auth_evidence=True) == "rejected"
+    reset("network")
+    with patch.object(cn_client, "make_cn_client", factory):
+        assert account.refresh("S1", auth_evidence=True) == "temporary"
     # Rotation saved even though a later discovery request failed.
     hass = make_hass(loop)
     entry = Entry({"session_id": "S1", "rf_session_id": "R1"})
@@ -202,8 +216,9 @@ def test_stream_refresh_retry():
     class Account:
         result = "refreshed"
 
-        def refresh(self, failed):
+        def refresh(self, failed, **kwargs):
             calls.append(failed)
+            self.kwargs = kwargs
             return self.result
 
         def client(self):
@@ -216,6 +231,7 @@ def test_stream_refresh_retry():
                 _ezviz_session_id="S1")
     retry = session._refresh_after_auth_failure(client, error)
     assert retry is not None and retry._ezviz_session_id == "S2" and calls == ["S1"]
+    assert entry.account_session.kwargs == {"auth_evidence": True}
     assert session.auth_refresh_state == "refreshed" and retry._ezviz_probe_permit
     # A plain 500 (probes in cooldown) also gets one refresh attempt.
     plain = ns(_ezviz_bootstrap_http_status=500, _ezviz_probe_state="cooldown", _ezviz_session_id="S2")
