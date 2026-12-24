@@ -1,3 +1,12 @@
+# v1.5.2 · 修复 go2rtc 1.11 NUT 管道丢弃音轨、HEVC MSE 超时与外网重连黑屏
+
+- **修复 `go2rtc 1.11` 下 `#audio=copy` 音轨丢失、播放后触发黑屏重连及 HEVC `MSE` 超时**：
+  - `go2rtc 1.11` 的 `ffmpeg:` 模块默认改为 `NUT` 管道（`-f nut`），复制 `MPEG-TS` 内的 ADTS AAC 时 NUT 头部 `extradata` 为空导致 `go2rtc` 直接丢弃音轨（进而引发前端 `rtc_audio_recovery` 黑屏重连并隐藏喇叭），且 `NUT` 下的 HEVC 流在 `go2rtc` fMP4 `MSE` 封装输出 `0` 字节导致超时回退 `HLS`。
+  - `go2rtc.py` 基础流现显式指定 `#output=-f mpegts -`（`ffmpeg:http://127.0.0.1:...#video=copy#audio=copy#output=-f mpegts -#starttimeout=35#timeout=35`），既保留 `30~35 秒` 启动预算解决长关键帧机型慢加载，又走成熟的 `mpegts` 解复用器完整保留原画 H.264/HEVC 与 ADTS AAC 音轨，支持从 `v1.5.0`/`v1.5.1` 在线平滑轮换流源，并将单机并发桥接输出上限提升至 `4`。
+- **消除外网 UDP 受阻时的重复黑屏重连，增强 `MSE` / `HLS` 真实音轨检测**：
+  - 当外网阻断 `UDP 8555` 被迫走高延迟 `TCP 8555` 时，支持在首帧就绪前即刻识别高 RTT TCP 切换至 `MSE`，并在当前标签页记忆 5 分钟优先直连 `MSE`，避免多路卡片或再次播放时先播几秒再黑屏重连。
+  - `_hasPlayableAudio` 新增对 `MSE` 协商 `mseCodecs` 与 `go2rtc HLS` `CODECS` 清单的精确校验，在所有浏览器及播放模式下均只在真正存在音轨时才显示底部喇叭按钮。
+
 # v1.5.1 · 修复长关键帧机型 5 秒超时慢加载与外网 WebRTC 海外 STUN 卡顿
 
 - **彻底解决长 GOP 机型（如 `CS-H5` 约 6 秒关键帧周期）加载转圈 2 分钟或失败**：

@@ -25,7 +25,7 @@ _LOGGER = logging.getLogger(__name__)
 API = "http://127.0.0.1:1984/api/streams"
 LEASE_SECONDS = 180
 MAX_VIEWERS_PER_CAMERA = 12
-MAX_MEDIA_OUTPUTS_PER_CAMERA = 2
+MAX_MEDIA_OUTPUTS_PER_CAMERA = 4
 
 
 class BridgeError(Exception):
@@ -190,10 +190,10 @@ class Go2rtcBridge:
             # Only rotate a previous idle loopback source for this exact camera
             # and profile. Never repoint a foreign, busy or ambiguous stream.
             profile = "compatible" if name.endswith("_h264") else "native"
-            slot = "&slot=1" if "#video=copy" in source and "&slot=1#" in source or source.endswith("&slot=1") else ""
+            slot = "&slot=1" if ("#video=copy" in source and "&slot=1#" in source) or source.endswith("&slot=1") else ""
             pattern = (rf"(?:ffmpeg:)?http://127[.]0[.]0[.]1:[0-9]{{1,5}}/{profile}/{re.escape(owner)}"
                        rf"[?]auth=[A-Za-z0-9_-]{{43}}{slot}"
-                       rf"(?:#video=copy#audio=copy#starttimeout=35#timeout=35)?")
+                       rf"(?:#video=copy#audio=copy(?:#output=-f mpegts -)?#starttimeout=35#timeout=35)?")
             if name.endswith("_rtc") or not existing or not re.fullmatch(pattern, existing):
                 raise BridgeError("stream_name_conflict")
             alias = name + "_rtc"
@@ -212,9 +212,11 @@ class Go2rtcBridge:
 
     @staticmethod
     def _base_source(http_url):
-        # Bypass go2rtc internal/http's hardcoded 5 s response deadline so
-        # cameras with 6-8 s GOP keyframe intervals or wakeup latency succeed.
-        return f"ffmpeg:{http_url}#video=copy#audio=copy#starttimeout=35#timeout=35"
+        # Bypass go2rtc internal/http's hardcoded 5 s response deadline while
+        # forcing MPEG-TS stdout pipe (`-f mpegts -`) instead of go2rtc 1.11's
+        # default NUT muxer, which drops `#audio=copy` ADTS AAC (empty extradata)
+        # and stalls HEVC fMP4 MSE muxing.
+        return f"ffmpeg:{http_url}#video=copy#audio=copy#output=-f mpegts -#starttimeout=35#timeout=35"
 
     @staticmethod
     def _rtc_source(name):

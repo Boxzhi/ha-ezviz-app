@@ -69,7 +69,16 @@ async def main():
                     legacy_url = streams[base]["producers"][0]["url"].removeprefix("ffmpeg:").split("#")[0]
                     streams[base]["producers"][0]["url"] = legacy_url
                     assert (await bridge.prepare(session, **opts))["stream"] == base + "_rtc"
-                    assert streams[base]["producers"][0]["url"].startswith("ffmpeg:http://127.0.0.1:")
+                    assert streams[base]["producers"][0]["url"].endswith("#video=copy#audio=copy#output=-f mpegts -#starttimeout=35#timeout=35")
+                    v151_url = f"ffmpeg:{legacy_url}#video=copy#audio=copy#starttimeout=35#timeout=35"
+                    await bridge.revoke(owner)
+                    session = configured()
+                    session.entry.entry_id = owner
+                    session.media_codec = "hevc"
+                    hass.data[DOMAIN][owner] = session
+                    streams[base]["producers"][0]["url"] = v151_url
+                    assert (await bridge.prepare(session, **opts))["stream"] == base + "_rtc"
+                    assert streams[base]["producers"][0]["url"].endswith("#video=copy#audio=copy#output=-f mpegts -#starttimeout=35#timeout=35")
                     assert len(streams) == 8
             finally:
                 await bridge.close()

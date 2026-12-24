@@ -36,7 +36,7 @@ async def main():
             assert set(result)=={'stream','mode','compatible','quality_revision'} and s.capability not in str(result)
             alias=result['stream'];native=alias.removesuffix('_rtc');source=streams[native]['producers'][0]['url']
             http_url=source.removeprefix('ffmpeg:').split('#')[0]
-            assert source==f'ffmpeg:{http_url}#video=copy#audio=copy#starttimeout=35#timeout=35'
+            assert source==f'ffmpeg:{http_url}#video=copy#audio=copy#output=-f mpegts -#starttimeout=35#timeout=35'
             assert streams[alias]['producers'][0]['url']==f'ffmpeg:{native}#video=copy#audio=opus#timeout=35'
             other=await bridge.prepare(s,mode='mse',hevc=hevc_ok,viewer=v2);assert other['stream']==native
             # A second topology is bounded and registered without modifying either shared alias.
