@@ -1,3 +1,12 @@
+# v1.5.1 · 修复长关键帧机型 5 秒超时慢加载与外网 WebRTC 海外 STUN 卡顿
+
+- **彻底解决长 GOP 机型（如 `CS-H5` 约 6 秒关键帧周期）加载转圈 2 分钟或失败**：
+  - `go2rtc` 内置裸 `http://` 源写死了 `5.0 秒` 首包超时，导致关键帧周期在 5~8 秒的摄像机反复在 `waiting_keyframe` 阶段被 `go2rtc` 掐断并连续触发三轮前端超时回退。
+  - `go2rtc.py` 注册给 `go2rtc` 的基础流升级为 `ffmpeg:http://127.0.0.1:...#video=copy#audio=copy#starttimeout=35#timeout=35`（音视频全 `copy` 零重编码损耗，启用 `35 秒` 启动预算，兼容在线平滑轮换无需重启 `go2rtc`），使 `CS-H5` 等设备在第一轮 `WebRTC` 即可一次加载成功。
+- **解决外网播放卡顿/冻帧（海外 STUN 被代理分流导致退化为高延迟 TCP 8555）**：
+  - `ezviz-camera-transport` 默认覆盖 `webrtc-camera` 的海外 Google/Cloudflare STUN，改为国内直连 STUN（`stun.miwifi.com:3478`、`stun.qq.com:3478`），确保外网浏览器获取真实国内公网 UDP 候选直连 `UDP 8555`，消除 `TCP 8555` 下高达 25 秒 RTT 与 NACK 重传风暴引发的冻帧卡顿。
+  - 新增外网 `WebRTC-over-TCP` 严重拥塞自动切换保护与 ICE `failed` 快速收敛：当网络环境阻断 UDP、被迫走 TCP 且连续检测到多秒级 RTT 积压与 NACK 风暴/冻帧时，自动无损切换至同画质 `MSE` 流播放；单轮 WebRTC 首帧超时从 45 秒收敛至 22 秒。
+
 # v1.5.0 · 画质自动优选与对齐、音频可靠获取与无音频隐藏、跨设备声麦互斥
 
 - **点开播放默认最高画质，底部展示与实际输出严格对齐**：

@@ -65,7 +65,11 @@ async def main():
                     del streams[target]["consumers"]
                 assert len(writes) == 8 + 4 * cycle
                 if cycle == 2:
+                    # Legacy v1.5.0 bare http:// source rotates in-place to ffmpeg:http://... without go2rtc restart.
+                    legacy_url = streams[base]["producers"][0]["url"].removeprefix("ffmpeg:").split("#")[0]
+                    streams[base]["producers"][0]["url"] = legacy_url
                     assert (await bridge.prepare(session, **opts))["stream"] == base + "_rtc"
+                    assert streams[base]["producers"][0]["url"].startswith("ffmpeg:http://127.0.0.1:")
                     assert len(streams) == 8
             finally:
                 await bridge.close()

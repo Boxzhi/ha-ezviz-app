@@ -35,6 +35,8 @@ async def main():
             result=await bridge.prepare(s,mode='webrtc',hevc=hevc_ok,viewer=v1)
             assert set(result)=={'stream','mode','compatible','quality_revision'} and s.capability not in str(result)
             alias=result['stream'];native=alias.removesuffix('_rtc');source=streams[native]['producers'][0]['url']
+            http_url=source.removeprefix('ffmpeg:').split('#')[0]
+            assert source==f'ffmpeg:{http_url}#video=copy#audio=copy#starttimeout=35#timeout=35'
             assert streams[alias]['producers'][0]['url']==f'ffmpeg:{native}#video=copy#audio=opus#timeout=35'
             other=await bridge.prepare(s,mode='mse',hevc=hevc_ok,viewer=v2);assert other['stream']==native
             # A second topology is bounded and registered without modifying either shared alias.
@@ -52,9 +54,9 @@ async def main():
             await bridge.keepalive(s,v1);await bridge.release(s,v1)
             assert bridge._active(s.entry.entry_id)
             async with ClientSession(timeout=ClientTimeout(total=25)) as client:
-                async with client.get(source.split('?')[0]+'?auth=wrong') as response:assert response.status==404
-                async with client.get(source,headers={'X-Forwarded-For':'127.0.0.1'}) as response:assert response.status==404
-                async with client.get(source) as response:
+                async with client.get(http_url.split('?')[0]+'?auth=wrong') as response:assert response.status==404
+                async with client.get(http_url,headers={'X-Forwarded-For':'127.0.0.1'}) as response:assert response.status==404
+                async with client.get(http_url) as response:
                     assert response.status==200 and response.content_type=='video/mp2t',response.status
                     data=await response.read()
                 assert data[0]==0x47 and len(data)%188==0
@@ -67,7 +69,7 @@ async def main():
                 opus=root/f'{idx}.mkv';subprocess.run(['ffmpeg','-v','error','-y','-i',str(out),'-c:v','copy','-c:a','libopus','-application','lowdelay',str(opus)],check=True)
                 opmeta=json.loads(subprocess.run(['ffprobe','-v','error','-show_entries','stream=codec_name','-of','json',str(opus)],check=True,capture_output=True,text=True).stdout)['streams'];assert {x['codec_name'] for x in opmeta}=={expected,'opus'}
                 await bridge.release(s,v2)
-                async with client.get(source) as response:assert response.status==404
+                async with client.get(http_url) as response:assert response.status==404
             assert s.active_http_views==s.active_ffmpeg_processes==0 and not bridge._media_tasks
             # Cancel-before-prepare and unknown-name collision must fail closed.
             try:await bridge.prepare(s,mode='mse',hevc=hevc_ok,viewer=v1)

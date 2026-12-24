@@ -1,5 +1,6 @@
-/* EZVIZ Camera v1.5.0. Independent production player; no test UI. */
+/* EZVIZ Camera v1.5.1. Independent production player; no test UI. */
 function bounded(promise,ms){let timer;return Promise.race([Promise.resolve(promise),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),ms);})]).finally(()=>clearTimeout(timer));}
+const DOMESTIC_ICE_SERVERS = [{urls:['stun:stun.miwifi.com:3478','stun:stun.qq.com:3478']}];
 function createTransport(){
   if(!customElements.get('ezviz-camera-transport')){
     const Native=customElements.get('webrtc-camera');
@@ -7,10 +8,12 @@ function createTransport(){
     const core=Object.getPrototypeOf(Native.prototype);
     if(typeof core?.onconnect!=='function')throw Error('Unsupported WebRTC Camera');
     // Use the existing native playback engine and signed HA proxy. Override
-    // only this subclass's signing lifecycle to avoid late sockets on teardown.
+    // only this subclass's signing lifecycle and domestic-direct STUN servers
+    // (avoiding overseas proxy hijacking of Google/Cloudflare STUN into TCP fallback).
     customElements.define('ezviz-camera-transport',class extends Native{
       onconnect(){
         if(!this.config||!this.hass||!this.isConnected||this.ws||this.pc||this._signing)return false;
+        this.pcConfig={...(this.pcConfig||{}),iceServers:DOMESTIC_ICE_SERVERS};
         this._signing=true;const seq=this._signSeq=(this._signSeq||0)+1;
         try{this.setStatus('Loading..');}catch(_){}
         const path='/api/webrtc/ws?'+new URLSearchParams({url:this.config.url});
@@ -20,6 +23,7 @@ function createTransport(){
           if(!signature)throw Error('signature_missing');
           const absolute=this.hass.hassUrl(path+'&'+signature);
           this.wsURL='ws'+absolute.substring(4);
+          this.pcConfig={...(this.pcConfig||{}),iceServers:DOMESTIC_ICE_SERVERS};
           this._signing=false;
           if(core.onconnect.call(this))this.setStatus('Loading...');else this.setStatus('error','unable to connect');
         }).catch(()=>{if(seq===this._signSeq&&this.isConnected){try{this.setStatus('error','signaling failed');}catch(_){}}}).finally(()=>{if(seq===this._signSeq)this._signing=false;});
@@ -30,7 +34,7 @@ function createTransport(){
   }
   return document.createElement('ezviz-camera-transport');
 }
-const VERSION = "1.5.0";
+const VERSION = "1.5.1";
 // Page-lifetime device capabilities, never current playback state or credentials.
 const DEVICE_QUALITY_CACHE = new Map();
 const ICON_PLAY = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M12.1 6.7 C10.2 5.6 9.3 6.9 9.3 9.2 L9.3 22.8 C9.3 25.1 10.2 26.4 12.1 25.3 L25.1 18 C27.7 16.5 27.7 15.5 25.1 14 Z"/></svg>';
@@ -1084,7 +1088,7 @@ class EzvizCameraCard extends HTMLElement {
     if(!preferredMode)this._qualityRevision=this._hass.states?.[this._config.entity]?.attributes?.ezviz_app_quality_revision??null;
     this._isPlaying=true;this._firstFrameMs=null;this._playStarted=performance.now();this._attempts=[];this._recoveries=0;this._audioRecoveryAttempts=0;this._audioRecoveryState='monitoring';this._audioMissingSince=null;this._ready=false;this._fps=null;this._mediaAdvance=null;
     this._plan=[];const c=this._capabilities();
-    if(c.rtc)this._plan.push({mode:'webrtc',hevc:c.hevcRTC,timeout:45000});
+    if(c.rtc)this._plan.push({mode:'webrtc',hevc:c.hevcRTC,timeout:22000});
     if(c.mse)this._plan.push({mode:'mse',hevc:c.hevcMSE,timeout:25000});
     // Native HLS compatibility uses H264; existing HA HLS is the final fallback.
     this._plan.push({mode:'hls',hevc:false,timeout:30000},{mode:'ha_hls',hevc:false,timeout:40000});
@@ -1094,7 +1098,7 @@ class EzvizCameraCard extends HTMLElement {
   _current(gen){return this._isPlaying&&this.isConnected&&gen===this._generation;}
   async _runAttempt(gen){
     if(!this._current(gen))return;
-    this._closeView();this._ready=false;this._readySince=null;this._rtcAudioStatsKnown=false;this._rtcAudioPackets=null;this._rtcAudioBytes=null;this._rtcStatsAt=0;this._rtcStatsPending=false;this._activePlayer='none';this._lastAdvance=null;this._lastTime=null;this._audioCheckAt=null;this._audioMissingSince=null;
+    this._closeView();this._ready=false;this._readySince=null;this._rtcAudioStatsKnown=false;this._rtcAudioPackets=null;this._rtcAudioBytes=null;this._rtcStatsAt=0;this._rtcStatsPending=false;this._rtcTcpChokedStrikes=0;this._rtcPrevVideoSample=null;this._activePlayer='none';this._lastAdvance=null;this._lastTime=null;this._audioCheckAt=null;this._audioMissingSince=null;
     const attempt=this._plan[this._index];
     if(!attempt){this._fail('所有播放方式均失败，请重试');return;}
     this._status=`正在连接 ${attempt.mode==='ha_hls'?'HA HLS':attempt.mode.toUpperCase()}…`;this._updateStatus();
@@ -1147,7 +1151,11 @@ class EzvizCameraCard extends HTMLElement {
           this._sampleRtcAudioStats(gen,now);
           if(this._audioCheckAt!=null&&now>=this._audioCheckAt){this._audioCheckAt=now+2500;if(this._checkAudioRecovery(gen,attempt,v,now))return;}
           if(!document.hidden&&now-(this._lastAdvance??started)>18000){this._next(gen,'playback_stalled',true);return;}
-        }else if(!document.hidden&&now-started>attempt.timeout){this._next(gen,'first_frame_timeout');return;}
+        }else{
+          const pc=this._view?.pc;
+          if(attempt.mode==='webrtc'&&pc&&(pc.connectionState==='failed'||pc.iceConnectionState==='failed')&&now-started>1500){this._next(gen,'rtc_ice_failed');return;}
+          if(!document.hidden&&now-started>attempt.timeout){this._next(gen,'first_frame_timeout');return;}
+        }
         // Only a deterministic codec rejection justifies skipping the native wait.
         const message=String(view.shadowRoot?.querySelector('.status')?.textContent||'');
         if(!this._ready&&/codec.*(?:not match|not support|unsupported)|unsupported.*codec|no matching codec/i.test(message)){
@@ -1165,12 +1173,16 @@ class EzvizCameraCard extends HTMLElement {
     this._rtcStatsPending=true;this._rtcStatsAt=now;
     Promise.resolve(pc.getStats()).then(stats=>{
       if(!this._current(gen)||this._view?.pc!==pc||!stats||typeof stats.forEach!=='function')return;
-      let sawRtp=false,audioPkts=0,audioBytes=0,sawAudioRtp=false;
+      let sawRtp=false,audioPkts=0,audioBytes=0,sawAudioRtp=false,videoRtp=null,activePair=null;
+      const locals=new Map();
       stats.forEach(r=>{
-        if(r?.type==='inbound-rtp'){
+        if(r?.type==='local-candidate')locals.set(r.id,r);
+        else if(r?.type==='candidate-pair'&&(r.nominated||r.selected||Number(r.bytesReceived||0)>Number(activePair?.bytesReceived||0)))activePair=r;
+        else if(r?.type==='inbound-rtp'){
           sawRtp=true;
           const kind=r.kind||r.mediaType;
           if(kind==='audio'){sawAudioRtp=true;audioPkts+=Number(r.packetsReceived||0);audioBytes+=Number(r.bytesReceived||0);}
+          else if(kind==='video')videoRtp=r;
         }
       });
       if(sawRtp){
@@ -1179,6 +1191,32 @@ class EzvizCameraCard extends HTMLElement {
         this._rtcAudioPackets=sawAudioRtp?audioPkts:0;
         this._rtcAudioBytes=sawAudioRtp?audioBytes:0;
         if(prev!==this._rtcAudioPackets||this._rtcAudioPackets===0)this._updateSound();
+      }
+      // Detect severe WAN WebRTC-over-TCP congestion (multi-second RTT + NACK storm / 0-FPS freeze)
+      // and seamlessly hand off to native MSE so 2K/3K video plays smoothly without TCP NACK head-of-line blocking.
+      if(videoRtp&&activePair&&!document.hidden&&!this._offscreen&&!this._isPresented()){
+        const lc=locals.get(activePair.localCandidateId);
+        const proto=String(lc?.protocol||'').toLowerCase();
+        const rtt=Number(activePair.currentRoundTripTime??0);
+        const sample={at:performance.now(),decoded:Number(videoRtp.framesDecoded||0),nack:Number(videoRtp.nackCount||0)};
+        const prevV=this._rtcPrevVideoSample;
+        this._rtcPrevVideoSample=sample;
+        if(prevV&&sample.at-prevV.at>=800){
+          const dt=(sample.at-prevV.at)/1000;
+          const fps=(sample.decoded-prevV.decoded)/dt;
+          const nackRate=(sample.nack-prevV.nack)/dt;
+          if(proto==='tcp'&&rtt>=3.0&&(fps<2||nackRate>=6))this._rtcTcpChokedStrikes=(this._rtcTcpChokedStrikes||0)+1;
+          else this._rtcTcpChokedStrikes=0;
+          if(this._rtcTcpChokedStrikes>=3){
+            const curAttempt=this._plan?.[this._index];
+            const mseIdx=this._plan?.findIndex((p,idx)=>idx>this._index&&p.mode==='mse'&&(!curAttempt?.hevc||p.hevc))??-1;
+            if(mseIdx>this._index){
+              this._rtcTcpChokedStrikes=0;
+              this._index=mseIdx-1;
+              this._next(gen,'rtc_tcp_congested');
+            }
+          }
+        }
       }
     }).catch(()=>{}).finally(()=>{this._rtcStatsPending=false;});
   }

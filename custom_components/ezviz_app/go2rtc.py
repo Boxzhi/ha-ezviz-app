@@ -190,9 +190,10 @@ class Go2rtcBridge:
             # Only rotate a previous idle loopback source for this exact camera
             # and profile. Never repoint a foreign, busy or ambiguous stream.
             profile = "compatible" if name.endswith("_h264") else "native"
-            slot = "&slot=1" if source.endswith("&slot=1") else ""
-            pattern = (rf"http://127[.]0[.]0[.]1:[0-9]{{1,5}}/{profile}/{re.escape(owner)}"
-                       rf"[?]auth=[A-Za-z0-9_-]{{43}}{slot}")
+            slot = "&slot=1" if "#video=copy" in source and "&slot=1#" in source or source.endswith("&slot=1") else ""
+            pattern = (rf"(?:ffmpeg:)?http://127[.]0[.]0[.]1:[0-9]{{1,5}}/{profile}/{re.escape(owner)}"
+                       rf"[?]auth=[A-Za-z0-9_-]{{43}}{slot}"
+                       rf"(?:#video=copy#audio=copy#starttimeout=35#timeout=35)?")
             if name.endswith("_rtc") or not existing or not re.fullmatch(pattern, existing):
                 raise BridgeError("stream_name_conflict")
             alias = name + "_rtc"
@@ -208,6 +209,12 @@ class Go2rtcBridge:
             raise BridgeError("go2rtc_register_failed")
         self._owned[name] = (owner, source)
         current[name] = {"producers": [{"url": source}]}
+
+    @staticmethod
+    def _base_source(http_url):
+        # Bypass go2rtc internal/http's hardcoded 5 s response deadline so
+        # cameras with 6-8 s GOP keyframe intervals or wakeup latency succeed.
+        return f"ffmpeg:{http_url}#video=copy#audio=copy#starttimeout=35#timeout=35"
 
     @staticmethod
     def _rtc_source(name):
@@ -259,7 +266,8 @@ class Go2rtcBridge:
                 suffix = "_h264" if compatible else ""
                 name = f"ezviz_app_{digest[:16]}_{digest[16:]}{suffix}"
                 path = "compatible" if compatible else "native"
-                source = f"http://127.0.0.1:{self._port}/{path}/{owner}?" + urlencode({"auth": session.capability, **({"slot": "1"} if revision % 2 else {})})
+                http_url = f"http://127.0.0.1:{self._port}/{path}/{owner}?" + urlencode({"auth": session.capability, **({"slot": "1"} if revision % 2 else {})})
+                source = self._base_source(http_url)
                 await self._register(streams, name, source, owner)
                 if mode == "webrtc":
                     # Pull the already registered source over go2rtc's own local
