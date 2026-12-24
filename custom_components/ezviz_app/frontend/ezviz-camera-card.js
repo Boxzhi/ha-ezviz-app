@@ -1,4 +1,4 @@
-/* EZVIZ Camera v1.4.9. Independent production player; no test UI. */
+/* EZVIZ Camera v1.5.0. Independent production player; no test UI. */
 function bounded(promise,ms){let timer;return Promise.race([Promise.resolve(promise),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),ms);})]).finally(()=>clearTimeout(timer));}
 function createTransport(){
   if(!customElements.get('ezviz-camera-transport')){
@@ -30,7 +30,7 @@ function createTransport(){
   }
   return document.createElement('ezviz-camera-transport');
 }
-const VERSION = "1.4.9";
+const VERSION = "1.5.0";
 // Page-lifetime device capabilities, never current playback state or credentials.
 const DEVICE_QUALITY_CACHE = new Map();
 const ICON_PLAY = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M12.1 6.7 C10.2 5.6 9.3 6.9 9.3 9.2 L9.3 22.8 C9.3 25.1 10.2 26.4 12.1 25.3 L25.1 18 C27.7 16.5 27.7 15.5 25.1 14 Z"/></svg>';
@@ -165,17 +165,10 @@ const HTML = `
     .quality-note{font-size:12px;padding:6px;text-align:center;white-space:nowrap}
     #quality-menu[hidden]{display:none!important}
     #sound svg{width:23px;height:23px}
-    #talk svg{width:21px;height:21px;stroke-width:1.95}
-    #talk[aria-pressed="true"]{color:#7cc4ff;background:rgba(124,196,255,.18)}
-    #talk-badge{position:absolute;top:10px;right:12px;z-index:6;display:inline-flex;align-items:center;
-      gap:6px;padding:5px 10px;border-radius:999px;background:rgba(15,23,34,.76);
-      -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);color:#f0f6ff;
-      font:500 12px/1.2 -apple-system,BlinkMacSystemFont,sans-serif;pointer-events:auto;
-      cursor:pointer;border:1px solid rgba(124,196,255,.34);user-select:none}
-    #talk-badge[hidden]{display:none!important}
-    .talk-dot{width:7px;height:7px;border-radius:50%;background:#ff5c5c;box-shadow:0 0 6px #ff5c5caa;
-      animation:talk-pulse 1.2s ease-in-out infinite}
-    @keyframes talk-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.42;transform:scale(.82)}}
+    #talk svg{width:22px;height:22px;stroke-width:2.05}
+    #talk[data-talk-state="starting"] svg{animation:talk-pulse 1.1s ease-in-out infinite}
+    #talk-badge{display:none!important}
+    @keyframes talk-pulse{0%,100%{opacity:1}50%{opacity:.4}}
     #toast{position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:6;
       max-width:92%;padding:6px 10px;border-radius:7px;background:rgba(12,20,31,.8);
       font:12px/1.4 -apple-system,BlinkMacSystemFont,sans-serif;color:#f0f3f8;
@@ -223,9 +216,9 @@ const HTML = `
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5.2" y="5.2" width="13.6" height="13.6" rx="1.8"/></svg>
       </button>
       <button class="control" id="talk" type="button" aria-label="开启语音对讲" title="开启语音对讲" aria-pressed="false" hidden>
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/><path d="M8.5 21h7"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/><path d="M8.5 21h7"/><path d="m4 4 16 16"/></svg>
       </button>
-      <button class="control" id="sound" type="button" aria-label="开启声音" title="开启声音" aria-pressed="false">
+      <button class="control" id="sound" type="button" aria-label="开启声音" title="开启声音" aria-pressed="false" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16 9 5 6m0-6-5 6"/></svg>
       </button>
     </div>
@@ -628,7 +621,7 @@ class TalkOverlay {
     if(this.tx&&(!available||!live))this.stop('unavailable');
     if(this.tx&&this.active&&matched&&a.ezviz_app_talk_state==='idle'&&performance.now()-this.tx.startedPerf>1500){
       const err=a.ezviz_app_talk_error;
-      this.stop('remote_ended',err==='max_duration'?'已达到单次对讲时长上限 (60秒)':err==='idle_timeout'?'对讲空闲超时已自动挂断':'对讲已结束');
+      this.stop('remote_ended',err==='idle_timeout'?'对讲空闲超时已自动挂断':'对讲已结束');
     }
     this._renderButton();
   }
@@ -637,7 +630,10 @@ class TalkOverlay {
     const label=this.starting?'正在连接对讲…':this.active?'结束语音对讲':'开启语音对讲';
     this.button.title=label;this.button.setAttribute('aria-label',label);
     this.button.setAttribute('aria-pressed',String(on));
-    this.badge.hidden=!this.active;
+    this.button.dataset.talkState=this.starting?'starting':this.active?'talking':'idle';
+    const svg=this.button.querySelector('svg');
+    if(svg)svg.innerHTML=on?'<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/><path d="M8.5 21h7"/>':'<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/><path d="M8.5 21h7"/><path d="m4 4 16 16"/>';
+    if(this.badge)this.badge.hidden=true;
   }
   async toggle(){
     if(this.active||this.starting){this.stop('user');this.card._scheduleHide(3000);return;}
@@ -650,9 +646,10 @@ class TalkOverlay {
     }
     const entity=this.card._config?.entity,hass=this.card._hass;
     if(!entity||!hass)return;
+    this.card._enforceCrossDeviceAudioMutex();
     const viewer=crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
     const tx={entity,hass,viewer,ended:false,stream:null,ctx:null,source:null,node:null,sink:null,
-      tick:null,watchdog:null,startedPerf:performance.now(),targetRate:8000,restoreMute:null,inFlight:0,pcmAcc:[],accLen:0};
+      startedPerf:performance.now(),targetRate:8000,restoreMute:null,inFlight:0,pcmAcc:[],accLen:0};
     this.tx=tx;this.starting=true;this._renderButton();clearTimeout(this.card._hideTimer);
     try{
       const media=await bounded(navigator.mediaDevices.getUserMedia({
@@ -663,28 +660,15 @@ class TalkOverlay {
       const reply=await bounded(hass.callWS({type:'ezviz_app/talk_start',entity_id:entity,viewer}),14000);
       if(this.tx!==tx||tx.ended)return;
       tx.targetRate=reply?.sample_rate===16000?16000:8000;
-      const maxSec=Number.isInteger(reply?.max_seconds)&&reply.max_seconds>0?reply.max_seconds:60;
       await this._startCapture(tx);
       if(this.tx!==tx||tx.ended)return;
       this.starting=false;this.active=true;tx.startedPerf=performance.now();
-      // Half-duplex mutes camera speaker while transmitting to prevent acoustic feedback;
-      // Full-duplex enables camera audio if muted so two-way conversation works immediately.
+      this.card._enforceCrossDeviceAudioMutex();
+      // Keep speaker independent on full-duplex devices; only half-duplex mutes while transmitting to avoid howling.
       const v=this.card._media;
-      if(v){
-        if(this.mode==='half_duplex'&&!v.muted){tx.restoreMute=false;v.muted=true;if(this.card._view)this.card._view.muted=true;}
-        else if(this.mode==='full_duplex'&&v.muted&&this.card._diag?.attributes?.ezviz_app_audio_output_enabled!==false){
-          this.card._soundMuted=false;v.muted=false;if(this.card._view)this.card._view.muted=false;this.card._updateSound();
-        }
+      if(v&&this.mode==='half_duplex'&&!v.muted){
+        tx.restoreMute=false;this.card._suppressMuteSync=true;v.muted=true;if(this.card._view)this.card._view.muted=true;this.card._suppressMuteSync=false;
       }
-      this._updateClock(0);
-      tx.tick=setInterval(()=>{
-        if(this.tx!==tx||tx.ended)return;
-        const sec=Math.floor((performance.now()-tx.startedPerf)/1000);
-        this._updateClock(sec);
-      },500);
-      tx.watchdog=setTimeout(()=>{
-        if(this.tx===tx)this.stop('max_duration','已达到单次对讲时长上限');
-      },maxSec*1000);
       this._renderButton();
       this.card._scheduleHide(3000);
     }catch(err){
@@ -698,10 +682,6 @@ class TalkOverlay {
         '对讲连接失败，请稍后重试';
       this.stop('error',msg);
     }
-  }
-  _updateClock(sec){
-    const m=String(Math.floor(sec/60)).padStart(2,'0'),s=String(sec%60).padStart(2,'0');
-    this.timerEl.textContent=(this.mode==='half_duplex'?'对讲中 ':'通话中 ')+m+':'+s;
   }
   async _startCapture(tx){
     const Ctx=window.AudioContext||window.webkitAudioContext;
@@ -775,13 +755,12 @@ class TalkOverlay {
     this.tx=null;this.active=false;this.starting=false;
     if(tx){
       tx.ended=true;
-      clearInterval(tx.tick);clearTimeout(tx.watchdog);
       try{if(tx.node?.port)tx.node.port.onmessage=null;tx.node?.disconnect?.();}catch(_){}
       try{tx.source?.disconnect?.();tx.sink?.disconnect?.();}catch(_){}
       try{if(tx.ctx&&tx.ctx.state!=='closed')void tx.ctx.close().catch(()=>{});}catch(_){}
       if(tx.stream){for(const tr of tx.stream.getTracks()){try{tr.stop();}catch(_){}}}
-      if(tx.restoreMute===false&&this.card._media){
-        this.card._media.muted=false;if(this.card._view)this.card._view.muted=false;
+      if(tx.restoreMute===false&&!this.card._soundMuted&&this.card._media&&this.card._hasPlayableAudio()){
+        this.card._suppressMuteSync=true;this.card._media.muted=false;if(this.card._view)this.card._view.muted=false;this.card._suppressMuteSync=false;
       }
       void tx.hass.callWS({type:'ezviz_app/talk_stop',entity_id:tx.entity,viewer:tx.viewer}).catch(()=>{});
     }
@@ -808,6 +787,13 @@ class EzvizCameraCard extends HTMLElement {
     this._pip = false; this._nativeFull = false; this._presentationPending = false;
     this._offscreen = false;
     this._soundMuted = true;
+    this._suppressMuteSync = false;
+    this._readySince = null;
+    this._rtcAudioStatsKnown = false;
+    this._rtcAudioPackets = null;
+    this._rtcAudioBytes = null;
+    this._rtcStatsAt = 0;
+    this._rtcStatsPending = false;
     this._routeAtStart = '';
     this._resumeIntent = null;
     this._identityImage = '';
@@ -905,6 +891,37 @@ class EzvizCameraCard extends HTMLElement {
     this._maybeAutoplay();
     this._updateStatus();
     this._updateQuality();
+    this._updateSound();
+  }
+
+  _mergedAttrs(){
+    const cam=this._hass?.states?.[this._config?.entity]?.attributes||{};
+    const diag=this._diag?.attributes||{};
+    return {...cam,...diag};
+  }
+  _deviceMutexKey(){
+    const a=this._mergedAttrs();
+    const serial=String(a.ezviz_app_device_serial||this._requested?.device_serial||'').trim().toUpperCase();
+    if(serial)return 'serial:'+serial;
+    const eid=String(this._config?.entity||this._requested?.entity||'').trim();
+    return eid?'entity:'+eid:'';
+  }
+  _enforceCrossDeviceAudioMutex(){
+    const myKey=this._deviceMutexKey();
+    for(const other of (window.__ezvizCameraInstances||[])){
+      if(!other||other===this)continue;
+      const otherKey=other._deviceMutexKey?.()||'';
+      if(myKey&&otherKey&&myKey===otherKey)continue;
+      if(!other._soundMuted||(other._media&&!other._media.muted)){
+        other._soundMuted=true;
+        if(other._media){other._suppressMuteSync=true;other._media.muted=true;other._suppressMuteSync=false;}
+        if(other._view)other._view.muted=true;
+        other._updateSound?.();
+      }
+      if(other._talk?.active||other._talk?.starting||other._talk?.tx){
+        other._talk.stop('device_mutex');
+      }
+    }
   }
 
   _normalizeIdentityImage(value){
@@ -1077,7 +1094,7 @@ class EzvizCameraCard extends HTMLElement {
   _current(gen){return this._isPlaying&&this.isConnected&&gen===this._generation;}
   async _runAttempt(gen){
     if(!this._current(gen))return;
-    this._closeView();this._ready=false;this._activePlayer='none';this._lastAdvance=null;this._lastTime=null;this._audioCheckAt=null;this._audioMissingSince=null;
+    this._closeView();this._ready=false;this._readySince=null;this._rtcAudioStatsKnown=false;this._rtcAudioPackets=null;this._rtcAudioBytes=null;this._rtcStatsAt=0;this._rtcStatsPending=false;this._activePlayer='none';this._lastAdvance=null;this._lastTime=null;this._audioCheckAt=null;this._audioMissingSince=null;
     const attempt=this._plan[this._index];
     if(!attempt){this._fail('所有播放方式均失败，请重试');return;}
     this._status=`正在连接 ${attempt.mode==='ha_hls'?'HA HLS':attempt.mode.toUpperCase()}…`;this._updateStatus();
@@ -1122,12 +1139,13 @@ class EzvizCameraCard extends HTMLElement {
         const hasFrame=!!(v&&v.videoWidth>0&&v.readyState>=2&&!v.paused);
         const time=v?.currentTime;let frames=null;try{frames=v?.getVideoPlaybackQuality?.()?.totalVideoFrames??v?.webkitDecodedFrameCount??null;}catch(_){}
         const advancing=hasFrame&&((Number.isFinite(time)&&this._lastTime!=null&&time>this._lastTime+.02)||(frames!=null&&this._lastFrames!=null&&frames>this._lastFrames));
-        if(advancing){this._lastAdvance=now;if(!this._ready){this._ready=true;record.result='playing';record.first_frame_ms=Math.round(now-this._playStarted);if(this._firstFrameMs==null)this._firstFrameMs=record.first_frame_ms;this._status='视频播放中';this._audioCheckAt=now+5000;}}
+        if(advancing){this._lastAdvance=now;if(!this._ready){this._ready=true;this._readySince=now;record.result='playing';record.first_frame_ms=Math.round(now-this._playStarted);if(this._firstFrameMs==null)this._firstFrameMs=record.first_frame_ms;this._status='视频播放中';this._audioCheckAt=now+2500;}}
         this._lastTime=Number.isFinite(time)?time:null;this._lastFrames=frames;
         if(v&&now-lastSample>=4000){const seconds=(now-lastSample)/1000;this._fps=frames!=null&&lastFrames!=null?(frames-lastFrames)/seconds:null;this._mediaAdvance=Number.isFinite(time)&&lastMedia!=null?(time-lastMedia)/seconds:null;lastSample=now;lastFrames=frames;lastMedia=Number.isFinite(time)?time:null;}
         // Confirm actual media advancement, not merely a successful WebSocket.
         if(this._ready){
-          if(this._audioCheckAt!=null&&now>=this._audioCheckAt){this._audioCheckAt=now+5000;if(this._checkAudioRecovery(gen,attempt,v,now))return;}
+          this._sampleRtcAudioStats(gen,now);
+          if(this._audioCheckAt!=null&&now>=this._audioCheckAt){this._audioCheckAt=now+2500;if(this._checkAudioRecovery(gen,attempt,v,now))return;}
           if(!document.hidden&&now-(this._lastAdvance??started)>18000){this._next(gen,'playback_stalled',true);return;}
         }else if(!document.hidden&&now-started>attempt.timeout){this._next(gen,'first_frame_timeout');return;}
         // Only a deterministic codec rejection justifies skipping the native wait.
@@ -1140,28 +1158,53 @@ class EzvizCameraCard extends HTMLElement {
       },500);
     }catch(_){if(this._current(gen))this._next(gen,'connection_failed');}
   }
+  _sampleRtcAudioStats(gen,now){
+    if(this._activePlayer!=='webrtc'||this._rtcStatsPending||now-this._rtcStatsAt<900)return;
+    const pc=this._view?.pc;
+    if(typeof pc?.getStats!=='function')return;
+    this._rtcStatsPending=true;this._rtcStatsAt=now;
+    Promise.resolve(pc.getStats()).then(stats=>{
+      if(!this._current(gen)||this._view?.pc!==pc||!stats||typeof stats.forEach!=='function')return;
+      let sawRtp=false,audioPkts=0,audioBytes=0,sawAudioRtp=false;
+      stats.forEach(r=>{
+        if(r?.type==='inbound-rtp'){
+          sawRtp=true;
+          const kind=r.kind||r.mediaType;
+          if(kind==='audio'){sawAudioRtp=true;audioPkts+=Number(r.packetsReceived||0);audioBytes+=Number(r.bytesReceived||0);}
+        }
+      });
+      if(sawRtp){
+        const prev=this._rtcAudioPackets;
+        this._rtcAudioStatsKnown=true;
+        this._rtcAudioPackets=sawAudioRtp?audioPkts:0;
+        this._rtcAudioBytes=sawAudioRtp?audioBytes:0;
+        if(prev!==this._rtcAudioPackets||this._rtcAudioPackets===0)this._updateSound();
+      }
+    }).catch(()=>{}).finally(()=>{this._rtcStatsPending=false;});
+  }
   _rtcAudioStatus(v=this._media){
     const pc=this._view?.pc;
-    if(!pc)return {known:false,tracks:null,direction:null,missing:false};
+    if(!pc)return {known:false,tracks:null,direction:null,packets:null,missing:false};
     let tracks=null,direction=null;
     try{const media=v?.srcObject?.getAudioTracks?.();if(Array.isArray(media))tracks=media.filter(t=>t.readyState!=='ended').length;
       const audio=pc.getTransceivers?.()?.filter(t=>t.receiver?.track?.kind==='audio')||[];
       if(audio.length)direction=audio.some(t=>['recvonly','sendrecv'].includes(t.currentDirection))?'receiving':audio.every(t=>t.currentDirection==='inactive'||t.currentDirection==='sendonly'||t.stopped)?'inactive':null;
     }catch(_){}
-    return {known:tracks!==null||direction!==null,tracks,direction,missing:direction==='inactive'||tracks===0};
+    const zeroPackets=this._rtcAudioStatsKnown&&this._ready&&this._readySince!=null&&(performance.now()-this._readySince>=2500)&&(this._rtcAudioPackets??0)===0;
+    return {known:tracks!==null||direction!==null||this._rtcAudioStatsKnown,tracks,direction,packets:this._rtcAudioPackets,missing:direction==='inactive'||tracks===0||zeroPackets};
   }
   _checkAudioRecovery(gen,attempt,v,now){
     // Observe only active, advancing RTC sessions; user mute is not a missing track.
     if(attempt.mode!=='webrtc'||document.hidden||this._offscreen||this._isPresented()||v?.paused||now-(this._lastAdvance??0)>3000){this._audioMissingSince=null;return false;}
-    const a=this._diag?.attributes||{},updated=Date.parse(this._diag?.last_updated||'');
+    const a=this._mergedAttrs();
     const views=a.ezviz_app_http_active_details;
-    const backendReady=a.ezviz_app_audio_output_enabled===true&&a.ezviz_app_audio_decode_probe==='passed'&&Array.isArray(views)&&views.some(t=>t.phase==='streaming'&&t.audio===true&&t.first_http_write_ms!=null)&&Number.isFinite(updated)&&Math.abs(Date.now()-updated)<15000;
+    const backendReady=a.ezviz_app_audio_output_enabled===true&&a.ezviz_app_audio_decode_probe==='passed'&&a.ezviz_app_audio_input_ended!==true&&(a.ezviz_app_video_stage==='media_output_ready'||(Array.isArray(views)&&views.some(t=>t.phase==='streaming'&&t.audio===true&&t.first_http_write_ms!=null)));
     const audio=this._rtcAudioStatus(v);
-    if(audio.known&&!audio.missing){this._audioMissingSince=null;if(this._audioRecoveryAttempts)this._audioRecoveryState='track_present';return false;}
+    if(audio.known&&!audio.missing){this._audioMissingSince=null;if(this._audioRecoveryAttempts||this._audioRecoveryState==='video_only'){this._audioRecoveryState='track_present';this._updateSound();}return false;}
     if(!backendReady||!audio.known||!audio.missing){this._audioMissingSince=null;return false;}
     if(this._audioMissingSince==null){this._audioMissingSince=now;return false;}
-    if(now-this._audioMissingSince<5000)return false;
-    if(this._audioRecoveryAttempts>=1){this._audioRecoveryState='video_only';return false;}
+    if(now-this._audioMissingSince<3000)return false;
+    if(this._audioRecoveryAttempts>=1){this._audioRecoveryState='video_only';this._updateSound();return false;}
     this._audioRecoveryAttempts++;this._audioRecoveryState='reconnecting';this._audioMissingSince=null;
     const record=this._attempts.at(-1);if(record)record.result='rtc_audio_recovery';
     // Use a separate pair of go2rtc aliases, preserving other viewers and mute.
@@ -1221,6 +1264,8 @@ class EzvizCameraCard extends HTMLElement {
     if(!live){this._closeQuality();stage.classList.remove('controls-visible');this._zoom.cancel();}
     this._ptz.update(live);
     this._talk.update(live);
+    this._updateSound();
+    this._updateQuality();
   }
   _bindMedia(){
     const v=this._findVideo(this._view);if(v===this._media)return;
@@ -1236,10 +1281,13 @@ class EzvizCameraCard extends HTMLElement {
     if(!v)return;
     this._media=v;v.controls=false;
     // Preserve original per-camera mute preference across recovery mounts.
+    this._suppressMuteSync=true;
     v.muted=this._soundMuted;
     if(this._view)this._view.muted=this._soundMuted;
+    this._suppressMuteSync=false;
     const on=(name,fn)=>{v.addEventListener(name,fn);this._mediaListeners.push([name,fn]);};
-    on('volumechange',()=>{if(v===this._media){this._soundMuted=Boolean(v.muted);this._updateSound();}});
+    on('volumechange',()=>{if(v===this._media&&!this._suppressMuteSync){this._soundMuted=Boolean(v.muted);if(!this._soundMuted)this._enforceCrossDeviceAudioMutex();this._updateSound();}});
+    on('loadedmetadata',()=>{this._updateSound();this._updateQuality();});
     on('enterpictureinpicture',()=>{this._pip=true;this._syncPresentation();});
     on('leavepictureinpicture',()=>{this._pip=false;this._syncPresentation();});
     on('webkitpresentationmodechanged',()=>this._syncPresentation());
@@ -1262,14 +1310,49 @@ class EzvizCameraCard extends HTMLElement {
     const names=new Set(matches.map(o=>o.name));
     return names.size===1?(allowed.has([...names][0])?[...names][0]:`档位 ${snapshot.current_video_level}`):'';
   }
-  _updateQuality(){
-    const badge=this._q('#quality'),d=this._diag,a=d?.attributes||{};
-    const snapshot={state:a.ezviz_app_camera_quality_state,current_video_level:a.ezviz_app_camera_current_video_level,quality_options:a.ezviz_app_camera_quality_options};
-    const valid=d&&!['unknown','unavailable','stream_error','connecting'].includes(d.state);
+  _effectiveQualityLevel(snapshot,a){
+    if(snapshot?.state!=='available')return null;
+    const opts=Array.isArray(snapshot.quality_options)?snapshot.quality_options:[];
+    let level=snapshot.current_video_level;
     const activeStream=a.ezviz_app_vtm_stream_index;
-    const current=Array.isArray(snapshot.quality_options)?snapshot.quality_options.filter(q=>q.video_level===snapshot.current_video_level):[];
-    const matchesStream=!Number.isInteger(activeStream)||current.some(q=>q.stream_type===activeStream);
-    const label=(valid&&matchesStream&&this._qualityLabel(snapshot))||'画质';
+    if(Number.isInteger(activeStream)&&opts.length){
+      const curMatches=opts.filter(q=>q?.video_level===level);
+      if(curMatches.length&&curMatches.every(q=>Number.isInteger(q.stream_type)&&q.stream_type!==activeStream)){
+        const byStream=opts.filter(q=>q?.stream_type===activeStream).sort((x,y)=>y.video_level-x.video_level);
+        if(byStream.length)level=byStream[0].video_level;
+        else return null;
+      }
+    }
+    if(this._isPlaying&&this._ready&&opts.length){
+      const srcW=Number.isInteger(a.ezviz_app_source_video_width)&&a.ezviz_app_source_video_width>0?a.ezviz_app_source_video_width:null;
+      const transcoded=typeof a.ezviz_app_output_mode==='string'&&!a.ezviz_app_output_mode.endsWith('_copy')&&Number.isInteger(a.ezviz_app_output_max_width)&&a.ezviz_app_output_max_width>0;
+      const deliveredW=transcoded&&srcW!==null?Math.min(srcW,a.ezviz_app_output_max_width):(transcoded?a.ezviz_app_output_max_width:srcW);
+      const curOpt=opts.find(q=>q?.video_level===level);
+      if(deliveredW!==null&&curOpt){
+        if(deliveredW<=960&&(curOpt.stream_type===1||['高清','超清','极清','3K','4K'].includes(curOpt.name))){
+          const low=opts.filter(q=>q?.stream_type===2||['流畅','均衡','标清'].includes(q?.name)).sort((x,y)=>y.video_level-x.video_level);
+          if(low.length)level=low[0].video_level;
+        }else if(transcoded&&deliveredW<=1280&&['超清','极清','3K','4K'].includes(curOpt.name)){
+          const hd=opts.find(q=>q?.name==='高清')||opts.filter(q=>q?.stream_type===2||['流畅','均衡','标清'].includes(q?.name)).sort((x,y)=>y.video_level-x.video_level)[0];
+          if(hd)level=hd.video_level;
+        }else if(transcoded&&deliveredW<=1920&&['极清','3K','4K'].includes(curOpt.name)){
+          const fhd=opts.find(q=>q?.name==='超清')||opts.find(q=>q?.name==='高清');
+          if(fhd)level=fhd.video_level;
+        }
+      }
+    }
+    return level;
+  }
+  _updateQuality(){
+    const badge=this._q('#quality'),d=this._diag,a=this._mergedAttrs();
+    let snapshot={state:a.ezviz_app_camera_quality_state,current_video_level:a.ezviz_app_camera_current_video_level,quality_options:a.ezviz_app_camera_quality_options};
+    const valid=!!(d&&!['unknown','unavailable','stream_error','connecting'].includes(d.state));
+    if(this._isPlaying&&valid&&snapshot.state!=='available'&&this._qualityCycle?.snapshot?.state==='available'&&this._qualityCycle.snapshot.current_video_level!=null){
+      snapshot=this._qualityCycle.snapshot;
+    }
+    const effectiveLevel=valid?this._effectiveQualityLevel(snapshot,a):null;
+    const effectiveSnapshot=effectiveLevel!=null?{...snapshot,current_video_level:effectiveLevel}:null;
+    const label=(valid&&effectiveSnapshot&&this._qualityLabel(effectiveSnapshot))||'画质';
     // The bootstrap snapshot belongs to the active source, not a speculative write.
     const text=this._q('#quality-label');
     if(text.textContent!==label){text.textContent=label;badge.setAttribute('aria-label','画质：'+label);}
@@ -1324,7 +1407,7 @@ class EzvizCameraCard extends HTMLElement {
     return true;
   }
   _captureQuality(){
-    const cycle=this._qualityCycle,d=this._diag,a=d?.attributes||{};
+    const cycle=this._qualityCycle,d=this._diag,a=this._mergedAttrs();
     if(!cycle||!this._isPlaying||cycle.entity!==this._config?.entity||cycle.key!==this._qualityDeviceKey()||this._qualityBusy||
        !d||['unknown','unavailable','stream_error','connecting'].includes(d.state))return;
     const observed=a.ezviz_app_camera_quality_observed_at_utc;
@@ -1415,8 +1498,8 @@ class EzvizCameraCard extends HTMLElement {
     try{
       const result=await bounded(this._hass.callWS({type:'ezviz_app/quality',entity_id:entity,video_level:level}),45000);
       if(!this._current(gen)||this._config?.entity!==entity||this._qualityCycle!==cycle)return;
-      if(result?.snapshot&&this._cacheQuality(cycle,result.snapshot)){
-        cycle.observed=this._diag?.attributes?.ezviz_app_camera_quality_observed_at_utc??cycle.observed;
+      if(['changed','unchanged'].includes(result?.status)&&result?.snapshot&&this._cacheQuality(cycle,result.snapshot)){
+        cycle.observed=this._mergedAttrs().ezviz_app_camera_quality_observed_at_utc??cycle.observed;
       }
       if(Number.isInteger(result?.revision)&&(oldRevision===null||result.revision>oldRevision)){
         this._qualityRevision=result.revision;this._restartQuality();
@@ -1430,16 +1513,47 @@ class EzvizCameraCard extends HTMLElement {
       if(this._isPlaying&&this._config?.entity===entity&&Number.isInteger(revision)&&(this._qualityRevision===null||revision>this._qualityRevision)){this._qualityRevision=revision;this._restartQuality();}
     }
   }
+  _hasPlayableAudio(v=this._media){
+    if(!this._isPlaying||!this._ready||!v)return false;
+    const a=this._mergedAttrs();
+    if(a.ezviz_app_audio_output_enabled===false||a.ezviz_app_audio_input_ended===true)return false;
+    if(['mpegts_output_ready','audio_fallback_to_video'].includes(a.ezviz_app_video_stage))return false;
+    if(this._activePlayer==='webrtc'){
+      if(this._audioRecoveryState==='video_only')return false;
+      const rtc=this._rtcAudioStatus(v);
+      if(rtc.known&&rtc.missing)return false;
+      if(this._rtcAudioStatsKnown&&(this._rtcAudioPackets??0)===0)return false;
+      return true;
+    }
+    if(v.readyState>=2){
+      if(v.mozHasAudio===false)return false;
+      if(v.audioTracks&&typeof v.audioTracks.length==='number'&&this._readySince!=null&&(performance.now()-this._readySince>=1200)&&v.audioTracks.length===0)return false;
+    }
+    return true;
+  }
   _updateSound(){
-    const b=this._q('#sound'), on=!this._soundMuted;
+    const b=this._q('#sound');if(!b)return;
+    const v=this._media,playable=this._hasPlayableAudio(v);
+    if(b.hidden!==!playable)b.hidden=!playable;
+    if(v){
+      if(!playable&&!v.muted){
+        this._suppressMuteSync=true;v.muted=true;if(this._view)this._view.muted=true;this._suppressMuteSync=false;
+      }else if(playable&&!this._soundMuted&&v.muted&&!(this._talk?.active&&this._talk?.mode==='half_duplex')){
+        this._suppressMuteSync=true;v.muted=false;if(this._view)this._view.muted=false;this._suppressMuteSync=false;
+        this._enforceCrossDeviceAudioMutex();
+      }
+    }
+    const on=playable&&!this._soundMuted;
     b.title=on?'关闭声音':'开启声音';b.setAttribute('aria-label',b.title);b.setAttribute('aria-pressed',String(on));
     b.querySelector('svg').innerHTML=on?'<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8a5 5 0 0 1 0 8"/><path d="M18 5a9 9 0 0 1 0 14"/>':'<path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16 9 5 6m0-6-5 6"/>';
   }
   _toggleSound(){
-    const v=this._media;if(!v)return;
-    const a=this._diag?.attributes||{};
-    if(v.muted&&a.ezviz_app_audio_output_enabled===false){this._toast('当前视频没有可用音频');return;}
-    this._soundMuted=!v.muted;v.muted=this._soundMuted;if(this._view)this._view.muted=this._soundMuted;
+    const v=this._media;if(!v||!this._hasPlayableAudio(v))return;
+    this._soundMuted=!this._soundMuted;
+    this._suppressMuteSync=true;
+    v.muted=this._soundMuted;if(this._view)this._view.muted=this._soundMuted;
+    this._suppressMuteSync=false;
+    if(!this._soundMuted)this._enforceCrossDeviceAudioMutex();
     this._updateSound();this._scheduleHide(3000);
   }
   _hideControlsNow(){

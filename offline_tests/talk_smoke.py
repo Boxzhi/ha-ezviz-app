@@ -248,7 +248,7 @@ def test_worker_real_ecdh_handshake_and_pacing():
             talk_mode="full_duplex",
         )
         info = worker.start(timeout=4.0)
-        assert info["codec"] == "pcm_alaw" and info["sample_rate"] == 8000
+        assert info["codec"] == "pcm_alaw" and info["sample_rate"] == 8000 and info["max_seconds"] == 0
         # Push 60 ms of 8 kHz PCM (3 units * 320 bytes = 960 bytes)
         assert worker.push_pcm(b"\x00\x00" * 480, 8000)
         for _ in range(30):

@@ -32,7 +32,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 _LOGGER = logging.getLogger(__name__)
 
-MAX_TALK_SECONDS = 60.0
+MAX_TALK_SECONDS = 0.0
 IDLE_TIMEOUT_SECONDS = 12.0
 CONNECT_TIMEOUT_SECONDS = 8.0
 MAX_PCM_CHUNK_BYTES = 16384  # <= 0.5 s at 16 kHz mono s16le
@@ -575,7 +575,7 @@ class _CnRelayTalkWorker:
             protection.close()
             raise TalkError("talk_relay_unreachable") from err
 
-        io = LegacyTtsIO(tcp, protection, max_records=10000, max_wire_bytes=16 * 1024 * 1024)
+        io = LegacyTtsIO(tcp, protection, max_records=1_000_000, max_wire_bytes=256 * 1024 * 1024)
         talk_type = 3 if self._talk_mode == "half_duplex" else 1
         params = TtsStartParameters(
             channel=self._channel,
@@ -589,8 +589,8 @@ class _CnRelayTalkWorker:
             io,
             url,
             params,
-            max_records=10000,
-            max_wire_bytes=16 * 1024 * 1024,
+            max_records=1_000_000,
+            max_wire_bytes=256 * 1024 * 1024,
             cleanup_timeout=1.0,
             legacy_compatibility=True,
             cancelled=self._cancelled,
@@ -676,7 +676,7 @@ class _CnRelayTalkWorker:
             self._ready.set()
             return
 
-        hard_deadline = self.started_at + MAX_TALK_SECONDS
+        hard_deadline = (self.started_at + MAX_TALK_SECONDS) if MAX_TALK_SECONDS and MAX_TALK_SECONDS > 0 else None
         self._ready.set()
         unit_duration = self.samples_per_unit / self.sample_rate
         next_send = time.monotonic()
@@ -687,7 +687,7 @@ class _CnRelayTalkWorker:
         try:
             while not self._cancelled.is_set():
                 now = time.monotonic()
-                if now >= hard_deadline:
+                if hard_deadline is not None and now >= hard_deadline:
                     end_reason = "max_duration"
                     break
                 if now - last_activity >= IDLE_TIMEOUT_SECONDS and not pending_units:
@@ -718,7 +718,7 @@ class _CnRelayTalkWorker:
 
                 while pending_units and not self._cancelled.is_set():
                     now = time.monotonic()
-                    if now >= hard_deadline:
+                    if hard_deadline is not None and now >= hard_deadline:
                         end_reason = "max_duration"
                         break
                     delay = next_send - now

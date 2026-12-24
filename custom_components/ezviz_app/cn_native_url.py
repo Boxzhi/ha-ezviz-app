@@ -215,6 +215,12 @@ def open_native_app_stream(client, serial, profile, *, timeout, socket_factory=N
     from .cn_quality import mapped_stream
     from dataclasses import replace
     if getattr(client, "_ezviz_auto_quality_stream", False):
+        if getattr(client, "_ezviz_prefer_max_quality", False):
+            from .cn_quality_control import promote_highest_quality_in_place
+            read_only_quality = promote_highest_quality_in_place(
+                client, pagelist, resource,
+                serial=serial, channel=profile.channel, snapshot=read_only_quality,
+            )
         selected = mapped_stream(read_only_quality)
         if selected is not None:
             profile = replace(profile, stream_index=selected)

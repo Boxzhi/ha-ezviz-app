@@ -37,7 +37,7 @@ class WebRTCCamera extends VideoRTC {
 }customElements.define('webrtc-camera',WebRTCCamera);
 '''
 SETUP=r'''() => {
- const mk=(id,serial)=>({entity_id:id,state:'idle',attributes:{ezviz_app_integration_version:'1.4.9',ezviz_app_device_serial:serial,ezviz_app_device_channel:1}});
+ const mk=(id,serial)=>({entity_id:id,state:'idle',attributes:{ezviz_app_integration_version:'1.5.0',ezviz_app_device_serial:serial,ezviz_app_device_channel:1}});
  window.calls=[];window.deferred={};window.policy={};
  window.h={states:{'camera.a':mk('camera.a','TEST0001'),'camera.b':mk('camera.b','TEST0002'),'camera.c':mk('camera.c','TEST0003'),'camera.d':mk('camera.d','TEST0004'),'sensor.a':mk('sensor.a','TEST0001')},user:{is_admin:true},hassUrl:p=>'https://example.invalid'+p,callWS(m){calls.push({...m});if(m.type==='auth/sign_path')return Promise.resolve({path:m.path+'&authSig=mock'});if(m.type==='ezviz_app/prepare_playback'){let id=m.entity_id.split('.')[1];if(policy[id]==='defer')return new Promise(r=>deferred[id]=r);if(policy[id]?.includes(m.mode))return Promise.reject(Error('not_ready'));return Promise.resolve({stream:'ezviz_app_'+({a:'aaaa',b:'bbbb',c:'cccc',d:'dddd'}[id])+(m.refresh_audio?'_654321':'_123456')+(m.mode==='webrtc'?'_rtc':'')});}return Promise.resolve({});}};
  window.add=(serial)=>{const el=document.createElement('ezviz-camera-card');el.style.width='420px';el.setConfig({device_serial:serial,muted:true});document.body.append(el);el.hass=h;el._capabilities=()=>({rtc:true,mse:true,hevcRTC:true,hevcMSE:true});return el;};
@@ -93,8 +93,8 @@ with sync_playwright() as pw:
     page.wait_for_function("a._ready&&b._ready",timeout=14000)
     assert page.evaluate("a._q('.identity').hidden&&a._q('.overlay').hidden&&b._q('.identity').hidden")
     assert page.evaluate("a._activePlayer==='webrtc'&&b._activePlayer==='hls'&&a._media.muted&&b._media.muted&&opened.every(x=>x.signed)")
-    assert page.evaluate("Array.from(a.shadowRoot.querySelectorAll('#controls .control')).map(b=>b.id).join(',')==='fullscreen,screenshot,pip,quality,ptz,stop,sound'")
-    assert page.evaluate("!a._q('#quality').hidden&&!b._q('#quality').hidden&&a._q('#ptz').hidden&&b._q('#ptz').hidden")
+    assert page.evaluate("Array.from(a.shadowRoot.querySelectorAll('#controls .control')).map(b=>b.id).join(',')==='fullscreen,screenshot,pip,quality,ptz,stop,talk,sound'")
+    assert page.evaluate("!a._q('#quality').hidden&&!b._q('#quality').hidden&&a._q('#ptz').hidden&&b._q('#ptz').hidden&&!a._q('#sound').hidden&&!b._q('#sound').hidden")
     page.evaluate("""Object.assign(h.states['sensor.a'].attributes,{ezviz_app_camera_quality_state:'available',ezviz_app_camera_current_video_level:3,ezviz_app_camera_quality_options:[{video_level:3,name:'超清'},{video_level:4,name:'极清'}]});a.hass=h;b.hass=h""")
     assert page.evaluate("!a._q('#quality').hidden&&a._q('#quality').textContent==='超清'&&!b._q('#quality').hidden&&a._q('#quality').tagName==='BUTTON'&&b._q('#quality').textContent==='画质'")
     page.evaluate("h.states['sensor.a'].attributes.ezviz_app_camera_current_video_level=4;a.hass=h")
@@ -158,6 +158,43 @@ with sync_playwright() as pw:
     assert page.evaluate("a._q('#quality').textContent==='画质'&&!a._q('#quality').hidden")
     page.evaluate("a._showControls(true);a._toggleSound()")
     assert page.evaluate("!a._media.muted&&b._media.muted&&a._q('#sound').getAttribute('aria-pressed')==='true'")
+    # Cross-device speaker & microphone mutual exclusion + quality downscale alignment + speaker auto-hide.
+    page.evaluate("b._toggleSound()")
+    assert page.evaluate("!b._media.muted&&a._media.muted&&a._soundMuted&&a._q('#sound').getAttribute('aria-pressed')==='false'&&b._q('#sound').getAttribute('aria-pressed')==='true'")
+    page.evaluate("""() => {
+      Object.assign(h.states['sensor.a'].attributes,{
+        ezviz_app_camera_quality_state:'available',ezviz_app_camera_current_video_level:4,
+        ezviz_app_camera_quality_options:[{video_level:1,stream_type:2,name:'均衡'},{video_level:2,stream_type:1,name:'高清'},{video_level:3,stream_type:1,name:'超清'},{video_level:4,stream_type:1,name:'极清'}],
+        ezviz_app_source_video_width:2880,ezviz_app_output_mode:'h264_fhd',ezviz_app_output_max_width:1920
+      });
+      a.hass=h;
+    }""")
+    assert page.evaluate("a._q('#quality-label').textContent==='超清'")
+    page.evaluate("Object.assign(h.states['sensor.a'].attributes,{ezviz_app_output_mode:'h264_balanced',ezviz_app_output_max_width:960});a.hass=h")
+    assert page.evaluate("a._q('#quality-label').textContent==='均衡'")
+    page.evaluate("Object.assign(h.states['sensor.a'].attributes,{ezviz_app_output_mode:'hevc_copy',ezviz_app_output_max_width:null});a.hass=h")
+    assert page.evaluate("a._q('#quality-label').textContent==='极清'")
+    page.evaluate("h.states['sensor.a'].attributes.ezviz_app_camera_quality_options=[];a.hass=h")
+    # Starting talk on A mutes B's speaker, keeps A's own speaker muted (independent), and hides timer badge.
+    page.evaluate("""async () => {
+      h.states['camera.a'].attributes.ezviz_app_talk_supported=true;
+      h.states['camera.a'].attributes.ezviz_app_talk_mode='full_duplex';
+      a.hass=h;
+      const old=h.callWS.bind(h);
+      h.callWS=m=>m.type==='ezviz_app/talk_start'?Promise.resolve({state:'talking',mode:'full_duplex',codec:'pcm_alaw',sample_rate:8000,max_seconds:0}):old(m);
+      const ctx=new AudioContext();const dst=ctx.createMediaStreamDestination();
+      Object.defineProperty(window,'isSecureContext',{configurable:true,value:true});
+      navigator.mediaDevices.getUserMedia=()=>Promise.resolve(dst.stream);
+      await a._talk.start();
+      window._testTalkCtx=ctx;
+    }""")
+    assert page.evaluate("a._talk.active&&a._q('#talk-badge').hidden&&getComputedStyle(a._q('#talk-badge')).display==='none'&&a._soundMuted&&a._media.muted&&b._soundMuted&&b._media.muted")
+    # Unmuting B stops A's active talk (cross-device mutex), while unmuting A keeps A's talk active!
+    page.evaluate("a._toggleSound()")
+    assert page.evaluate("a._talk.active&&!a._media.muted")
+    page.evaluate("b._toggleSound()")
+    assert page.evaluate("!a._talk.active&&a._media.muted&&!b._media.muted")
+    page.evaluate("b._toggleSound();a._toggleSound();window._testTalkCtx?.close()")
     with page.expect_download(timeout=5000) as dl:page.evaluate('a._screenshot()')
     assert dl.value.suggested_filename.endswith('.png')
     page.evaluate('''() => {let v=a._media;Object.defineProperty(v,'webkitPresentationMode',{value:'inline',writable:true});v.webkitSupportsPresentationMode=()=>true;v.webkitSetPresentationMode=(mode)=>{v.webkitPresentationMode=mode;v.dispatchEvent(new Event('webkitpresentationmodechanged'));};a._togglePiP();}''')
@@ -200,16 +237,16 @@ with sync_playwright() as pw:
       window.audioTick=()=>{a._lastAdvance=performance.now();return a._checkAudioRecovery(a._generation,a._plan[a._index],a._media,performance.now());};
       let d=h.states['sensor.a'];d.attributes.ezviz_app_audio_output_enabled=false;a.hass=h;a._begin();b._begin();}""")
     page.wait_for_function("a._ready&&b._ready",timeout=10000)
-    assert page.evaluate("!audioTick()&&a._audioRecoveryAttempts===0")
+    assert page.evaluate("!audioTick()&&a._audioRecoveryAttempts===0&&a._q('#sound').hidden")
     page.evaluate("window.originalB=b._view;window.originalA=a._view.config.url;audioHealthy();a._soundMuted=false")
     assert page.evaluate("!audioTick()&&a._audioRecoveryAttempts===0")
     page.evaluate("a._audioMissingSince=performance.now()-6000;audioTick()")
     page.wait_for_function("a._ready&&a._attempts.length===2",timeout=10000)
     assert page.evaluate("a._activePlayer==='webrtc'&&a._view.config.url!==originalA&&a._audioRecoveryAttempts===1&&calls.filter(x=>x.refresh_audio).length===1&&b._view===originalB&&b._ready&&!a._media.muted")
     page.evaluate("audioHealthy();audioTick();a._audioMissingSince=performance.now()-6000;audioTick()")
-    assert page.evaluate("a._audioRecoveryState==='video_only'&&a._ready&&calls.filter(x=>x.refresh_audio).length===1")
+    assert page.evaluate("a._audioRecoveryState==='video_only'&&a._ready&&calls.filter(x=>x.refresh_audio).length===1&&a._q('#sound').hidden")
     page.evaluate("""() => {window.audioCtx=new AudioContext();const destination=audioCtx.createMediaStreamDestination();a._media.srcObject.addTrack(destination.stream.getAudioTracks()[0]);audioHealthy();audioTick();}""")
-    assert page.evaluate("a._audioRecoveryState==='track_present'&&a.playbackDiagnostics.rtc_audio_tracks===1")
+    assert page.evaluate("a._audioRecoveryState==='track_present'&&a.playbackDiagnostics.rtc_audio_tracks===1&&!a._q('#sound').hidden")
     page.evaluate("audioCtx.close()")
     # Failed recovery setup returns to the original RTC plan, not MSE.
     page.evaluate("""() => {a._stop();h.states['sensor.a'].attributes.ezviz_app_audio_output_enabled=false;a.hass=h;let ws=h.callWS.bind(h);h.callWS=m=>{if(m.refresh_audio){calls.push({...m});return Promise.reject(Error('refresh failed'));}return ws(m);};a._begin();}""")

@@ -27,6 +27,14 @@ VIDEO_PROFILES = {
         "h264_balanced", 15, 960, 1500, 1800, 2200, 30,
         "fps=15,scale=w='min(960,iw)':h=-2:flags=fast_bilinear,format=yuv420p",
     ),
+    "h264_hd": VideoProfile(
+        "h264_hd", 18, 1280, 2200, 2700, 3400, 36,
+        "fps=18,scale=w='min(1280,iw)':h=-2:flags=fast_bilinear,format=yuv420p",
+    ),
+    "h264_fhd": VideoProfile(
+        "h264_fhd", 20, 1920, 3200, 4000, 4800, 40,
+        "fps=20,scale=w='min(1920,iw)':h=-2:flags=fast_bilinear,format=yuv420p",
+    ),
 }
 
 

@@ -255,6 +255,8 @@ async def _quality_run(hass, session, target):
                 session.entry.data["serial"], int(session.entry.data["channel"]), target, updated)
             snap = result.get("snapshot")
             active = session.cloud_quality_snapshot
+            if target is not None and result["status"] in ("changed", "unchanged"):
+                session.preferred_video_level = target
             # Read requests must not overwrite the active stream's diagnostics.
             if target is not None and (result["status"] == "changed" or
                 (result["status"] == "unchanged" and (active.get("current_video_level") != target or

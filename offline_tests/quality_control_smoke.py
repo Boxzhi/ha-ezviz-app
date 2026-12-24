@@ -101,5 +101,32 @@ def native_mapping():
         c._ezviz_auto_quality_stream=False
         s=n.open_native_app_stream(c,"CAM1",profile,timeout=1)
         assert s.url=="1" and s.ezviz_stream_index==1
+
+        # Fresh play auto-promotes to highest advertised main-stream quality (e.g. 极清 level 4 -> stream 1).
+        multi_payload={"resourceInfos":[resource],"VTM":{"cam-A":{}},
+            "CHANNEL":{"cam-A":{"cameraId":"cam-A","deviceSerial":"CAM1","channelNo":1,"videoLevel":1,
+                "videoQualityInfos":[
+                    {"videoLevel":1,"streamType":2,"videoQualityName":"均衡"},
+                    {"videoLevel":3,"streamType":1,"videoQualityName":"超清"},
+                    {"videoLevel":4,"streamType":1,"videoQualityName":"极清"},
+                ]}}}
+        posts=[]
+        class PromoHttp:
+            def post(self,u,**kw):
+                posts.append((u,kw))
+                multi_payload["CHANNEL"]["cam-A"]["videoLevel"]=4
+                return SimpleNamespace(status_code=200,json=lambda:{"resultCode":0})
+        promo_client=SimpleNamespace(_ezviz_auto_quality_stream=True,_ezviz_prefer_max_quality=True,
+                                     _ezviz_session_id="sid-1",_session=PromoHttp())
+        with patch.object(n,"get_cn_resources_with_http_500_probes",return_value=multi_payload), \
+             patch("ezviz_app.cn_quality_control.time.sleep"), \
+             patch("ezviz_app.cn_quality_control.read_quality",return_value=(
+                 {"state":"available","current_video_level":4,"quality_options":[
+                     {"video_level":1,"stream_type":2,"name":"均衡"},
+                     {"video_level":3,"stream_type":1,"name":"超清"},
+                     {"video_level":4,"stream_type":1,"name":"极清"}]}, "cam-A")):
+            promoted=n.open_native_app_stream(promo_client,"CAM1",profile,timeout=1)
+            assert promoted.url=="1" and promoted.ezviz_stream_index==1
+            assert promoted.ezviz_quality_snapshot["current_video_level"]==4 and len(posts)==1
 native_mapping()
-print("PASS native production auto stream selection and explicit diagnostic profile")
+print("PASS native production auto stream selection, auto-highest promotion, and explicit diagnostic profile")

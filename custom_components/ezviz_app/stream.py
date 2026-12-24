@@ -93,6 +93,7 @@ _AAC_CANDIDATE_TIMEOUT = 3.0
 _AAC_HINT_TIMEOUT = 4.0
 _AAC_PROBE_BUDGET = 12.0
 _AAC_RETRY_LIMIT = 1
+_AAC_PROBE_MIN_UNITS = 16
 _AAC_PROBE_GATE = None
 _AAC_PROBE_LOOP = None
 
@@ -443,6 +444,7 @@ class CameraSession:
     vtm_response_received: bool = False
     vtm_client_type: int = 9
     vtm_stream_index: int = 1
+    preferred_video_level: int | None = None
     cloud_quality_snapshot: dict = field(default_factory=lambda: {
         "state": "not_probed", "source": "none", "current_video_level": None,
         "quality_options": [], "read_only": True, "switch_control": "not_verified",
@@ -617,6 +619,14 @@ class CameraSession:
         for listener in tuple(self.status_listeners):
             listener()
 
+    def refresh_quality_observation(self) -> None:
+        if self.cloud_quality_snapshot.get("state") == "available":
+            self.cloud_quality_snapshot = {
+                **self.cloud_quality_snapshot,
+                "observed_at_utc": datetime.now(timezone.utc).isoformat(),
+            }
+            self._notify_diagnostics()
+
     def _refresh_http_metrics(self) -> None:
         """Do not confuse concurrent encoders with a single encoder's speed."""
         self.active_http_views = len(self.http_views)
@@ -747,6 +757,7 @@ class CameraSession:
         client = account.client() if account is not None else make_cn_client(self.entry.data["token"])
         client._ezviz_probe_permit = self._acquire_cloud_probe
         client._ezviz_auto_quality_stream = True
+        client._ezviz_prefer_max_quality = self.preferred_video_level is None
         return client
 
     def _refresh_after_auth_failure(self, client, err):
@@ -827,6 +838,8 @@ class CameraSession:
     def _stop_if_idle(self):
         self._linger = None
         if self._task and not self._readers:
+            if not self.quality_switching:
+                self.preferred_video_level = None
             self._task.cancel()
 
     def _broadcast(self, item):
@@ -1378,6 +1391,10 @@ class CameraSession:
         self.media_rtp_drop_reasons = {}
         self.media_rtp_other = 0
         self.media_rtp_video_pt = None
+        self.cloud_quality_snapshot = {
+            "state": "not_probed", "source": "none", "current_video_level": None,
+            "quality_options": [], "read_only": True, "switch_control": "not_verified",
+        }
         self.source_video_width = None
         self.source_video_height = None
         self.source_video_fps = None
@@ -1495,9 +1512,9 @@ class CameraSession:
                             stamp = RtpTime(audio_rtp_ts, audio.sample_rate,
                                             time.monotonic_ns()) if audio.codec == "aac_hbr" else None
                             self._broadcast((audio_frame, False, "audio", stamp))
-                            if audio.codec == "aac_hbr" and len(aac_probe_frames) < 24:
+                            if audio.codec == "aac_hbr" and len(aac_probe_frames) < _AAC_PROBE_MIN_UNITS:
                                 aac_probe_frames.append(audio_frame)
-                        if (len(aac_probe_frames) >= 24 and aac_probe_task is None):
+                        if (len(aac_probe_frames) >= _AAC_PROBE_MIN_UNITS and aac_probe_task is None):
                             self.audio_decode_probe_units = len(aac_probe_frames)
                             aac_probe_task = self.hass.async_create_background_task(
                                 self._check_aac_sample(
@@ -1722,6 +1739,8 @@ class EzvizAppLiveView(HomeAssistantView):
         # Clear an earlier HTTP error even if _produce is still alive.
         if session.stage == "stream_error":
             session._set_status("connecting")
+        if session._task is not None and not session._task.done():
+            session.refresh_quality_observation()
         trace = session._begin_http_view()
         # Categorize only local loopback vs remote transport. Do not retain IPs,
         # User-Agent, Host, URL or bearer/capability secrets.
@@ -1892,7 +1911,7 @@ class EzvizAppLiveView(HomeAssistantView):
                         # transient timeout retry. No-audio stays on the short budget.
                         if (verify_until == standard_deadline
                                 and session.audio_codec == "aac_hbr"
-                                and session.audio_decode_probe == "checking"
+                                and session.audio_decode_probe in ("not_checked", "checking")
                                 and session._task is not None
                                 and not session._task.done()):
                             verify_until = extended_deadline
@@ -1961,7 +1980,19 @@ class EzvizAppLiveView(HomeAssistantView):
             session.av_input_timeline = "rtp_90khz_single_ts" if with_audio else "video_only"
             session.output_container = "fmp4" if with_audio and not self.go2rtc_transport else "mpegts"
             configured_video_mode = str(session.entry.options.get("video_output_mode", "h264_compatible"))
-            video_profile = None if self.go2rtc_transport and not self.compatibility_video else get_video_profile(configured_video_mode)
+            effective_video_mode = configured_video_mode
+            if configured_video_mode == "h264_fhd":
+                cur_lvl = session.cloud_quality_snapshot.get("current_video_level")
+                cur_names = {
+                    q.get("name")
+                    for q in session.cloud_quality_snapshot.get("quality_options", [])
+                    if isinstance(q, dict) and q.get("video_level") == cur_lvl
+                }
+                if session.vtm_stream_index == 2 or cur_names & {"流畅", "均衡", "标清"}:
+                    effective_video_mode = "h264_balanced"
+                elif cur_names == {"高清"}:
+                    effective_video_mode = "h264_hd"
+            video_profile = None if self.go2rtc_transport and not self.compatibility_video else get_video_profile(effective_video_mode)
             transcode = input_format == "hevc" and video_profile is not None
             session.output_codec = "h264" if transcode else session.media_codec
             session.output_mode = video_profile.name if transcode else (f"{input_format}_copy" if input_format in ("h264", "hevc") else "container_copy")
@@ -1973,6 +2004,7 @@ class EzvizAppLiveView(HomeAssistantView):
             trace.audio_enabled = with_audio
             trace.phase = "ffmpeg_starting"
             session._refresh_http_metrics()
+            session._notify_diagnostics()
 
             ffmpeg = get_ffmpeg_manager(hass).binary
             ffmpeg_args = [ffmpeg, "-hide_banner", "-nostats", "-loglevel", "error",
@@ -2115,6 +2147,10 @@ class EzvizAppLiveView(HomeAssistantView):
                             if kind == "audio":
                                 audio_started = True
                                 media_last_audio_at = asyncio.get_running_loop().time()
+                                if session.audio_input_ended:
+                                    session.audio_input_ended = False
+                                    session.audio_input_end_reason = "none"
+                                    session._notify_diagnostics()
                                 session.audio_output_bytes += len(payload)
                                 if session.audio_verified_channels in (1, 2):
                                     decrypt_key = None
@@ -2144,9 +2180,10 @@ class EzvizAppLiveView(HomeAssistantView):
                         trace.queue_highwater = max(trace.queue_highwater, video_queue.qsize())
                         session.audio_video_queue_highwater = max(
                             session.audio_video_queue_highwater, trace.queue_highwater)
-                        if with_audio and audio_started and (asyncio.get_running_loop().time() - media_last_audio_at > 5):
+                        if with_audio and audio_started and not session.audio_input_ended and (asyncio.get_running_loop().time() - media_last_audio_at > 8):
                             session.audio_input_ended = True
-                            session.audio_input_end_reason = "audio_inactivity_5s"
+                            session.audio_input_end_reason = "audio_inactivity_8s"
+                            session._notify_diagnostics()
                     for item in prefix:
                         await submit(*item)
                     # The probe may have a shielded pending read when its

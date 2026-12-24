@@ -115,3 +115,19 @@ def mapped_stream(snapshot, level=None):
     matches = [q for q in snapshot.get("quality_options", []) if q.get("video_level") == level]
     streams = {q.get("stream_type") for q in matches}
     return next(iter(streams)) if len(streams) == 1 and streams <= {1, 2} else None
+
+
+def highest_quality_option(snapshot) -> dict | None:
+    """Return the highest unambiguous quality option (preferring main stream 1)."""
+    if not isinstance(snapshot, Mapping) or snapshot.get("state") != "available":
+        return None
+    candidates = [
+        dict(q)
+        for q in snapshot.get("quality_options", [])
+        if isinstance(q, Mapping)
+        and type(q.get("video_level")) is int
+        and mapped_stream(snapshot, q["video_level"]) in (1, 2)
+    ]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda q: (1 if q.get("stream_type") == 1 else 0, q["video_level"]))

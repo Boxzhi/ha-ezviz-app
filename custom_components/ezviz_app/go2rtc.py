@@ -17,6 +17,7 @@ from urllib.parse import urlencode
 from aiohttp import ClientSession, ClientTimeout, web
 from homeassistant.helpers.http import KEY_HASS
 
+from .cn_quality import highest_quality_option
 from .const import DOMAIN
 from .stream import EzvizAppLiveView
 
@@ -104,6 +105,10 @@ class Go2rtcBridge:
                 self._cancelled = {k:v for k,v in self._cancelled.items() if v > now}
                 for owner in owners:
                     self._cancel_media_if_idle(owner)
+                    if not self._active(owner):
+                        s = self.hass.data.get(DOMAIN, {}).get(owner)
+                        if s is not None and not getattr(s, "quality_switching", False):
+                            s.preferred_video_level = None
 
     async def _serve(self, request, view):
         owner = request.match_info["entry_id"]
@@ -147,6 +152,8 @@ class Go2rtcBridge:
             if len(self._cancelled) > 4096:
                 self._cancelled.pop(next(iter(self._cancelled)))
             self._cancel_media_if_idle(key[0])
+            if not self._active(key[0]) and not getattr(session, "quality_switching", False):
+                session.preferred_video_level = None
 
     async def _streams(self):
         async with self._client.get(self.api, allow_redirects=False) as response:
@@ -220,6 +227,19 @@ class Go2rtcBridge:
                 raise BridgeError("viewer_limit")
             if refresh_audio and self._leases.get(key, 0) <= now:
                 raise BridgeError("lease_expired")
+            was_active = self._active(session.entry.entry_id)
+            if (
+                not refresh_audio
+                and not was_active
+                and getattr(session, "preferred_video_level", None) is None
+                and getattr(session, "_task", None) is not None
+                and not session._task.done()
+            ):
+                snap = getattr(session, "cloud_quality_snapshot", None)
+                best = highest_quality_option(snap)
+                if best is not None and snap.get("current_video_level") != best["video_level"]:
+                    session.quality_revision = getattr(session, "quality_revision", 0) + 1
+                    await session.reset_quality_source()
             try:
                 await self._start()
                 streams = await self._streams()
@@ -250,6 +270,12 @@ class Go2rtcBridge:
                 if getattr(session, "quality_switching", False):
                     raise BridgeError("camera_unavailable")
                 self._leases[key] = time.monotonic() + LEASE_SECONDS
+                if (
+                    getattr(session, "_task", None) is not None
+                    and not session._task.done()
+                    and callable(getattr(session, "refresh_quality_observation", None))
+                ):
+                    session.refresh_quality_observation()
                 return {"stream": name, "mode": mode, "compatible": compatible, "quality_revision": revision}
             except BridgeError:
                 raise

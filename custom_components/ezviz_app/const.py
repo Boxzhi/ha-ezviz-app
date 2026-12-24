@@ -1,12 +1,12 @@
 """EZVIZ App production configuration."""
 DOMAIN = "ezviz_app"
-INTEGRATION_VERSION = "1.4.9"
+INTEGRATION_VERSION = "1.5.0"
 NATIVE_PROFILE = {
     "stream_client_type": 1, "stream_index": 1,
     "vtm_metadata_source": "resource_vtm", "vtm_token_source": "app_session",
     "vtm_sdk_profile": "android_2026", "vtm_ecdh_mode": "ecdh_auto",
     "vtm_terminal_profile": "login_ios", "rtp_video_crypto": "auto",
-    "video_output_mode": "h264_balanced", "audio_delivery_mode": "auto",
+    "video_output_mode": "h264_fhd", "audio_delivery_mode": "auto",
 }
 CONF_SERIAL = "serial"
 CONF_CHANNEL = "channel"
